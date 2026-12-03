@@ -32,6 +32,48 @@ dotnet run
 - `accuracy check` — re-run the baseline and compare against the
   checked-in `AccuracyHarness/Reports/baseline-v1.json` within ±5%
   tolerance. CI uses this as a regression guard.
+- `roomreplay` — replay a raw `espresense/devices/#` MQTT capture through the
+  production locator stack and record the **room label** each beacon is published
+  with over time. See below and the write-up at
+  [`docs/room-flip-2220.md`](../../docs/room-flip-2220.md).
+
+### `roomreplay` CLI
+
+`replay` scores *position* error: it solves each fix in a fresh, isolated world, which is
+the right thing for accuracy and the wrong thing for a room label. The published room
+comes out of `ScenarioFusion` — cross-scenario probability smoothing plus a device-level
+Kalman filter — and both of those carry state between passes and both read
+`DateTime.UtcNow`. So the label can only be measured by running the real pipeline, in
+order, on a clock it believes.
+
+`roomreplay` therefore replays **in real time**: message *i* is applied at
+`wallStart + (tᵢ − t₀)`, so a 12-minute window takes 12 minutes. `--speed` exists but
+compressing the clock breaks the 30 s staleness timeout and the Kalman `dt` at the same
+time, so anything other than `1` prints a warning and is not comparable.
+
+```bash
+dotnet run --project tests/ESPresense.Companion.Simulation -- roomreplay \
+  --config path/to/config.yaml --trace path/to/capture.log \
+  --beacon 'iBeacon:...-10011-19641=Green' --truth Green=Kitchen \
+  --from 11:00:00 --to 11:12:00 --arm baseline --out /tmp/replay --detail
+```
+
+- `--config` takes a real Companion `config.yaml`: floors, rooms, nodes and locators are
+  loaded by the production `ConfigLoader`, so the geometry is the contributor's own and
+  not a paraphrase of it.
+- `--locators as-config|<name,name>` overrides which locators are enabled without editing
+  the config, so one arm can isolate a locator with the geometry held byte-identical.
+- `--truth <label>=<room>` turns on the pass/fail half of the assertion. Both halves are
+  required: zero room changes *and* the right room — zero changes alone would pass a build
+  that parks every tag in one room forever.
+- `--ref-delta <label>=<dB>` shifts one beacon's advertised `rssi@1m` and re-derives range
+  by inverting the firmware's own model **per reading**, so the correction is purely
+  multiplicative and does not also bend the range curve.
+- `--detail` writes one row per scenario per pass, which is what lets a flip be attributed
+  to a scenario rather than guessed at.
+
+Every reported room is read back through `DeviceReport.From`, so the `room` column is the
+value that would have gone out on `espresense/companion/<id>`.
 
 ### `locate` CLI
 
