@@ -234,8 +234,10 @@
 					onDelete(row);
 				}}
 				class="btn btn-sm preset-filled-error-500"
-				aria-label="Delete node">Delete</button
+				aria-label="Delete node"
 			>
+				Delete
+			</button>
 		{/if}
 	{/if}
 </div>
