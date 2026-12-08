@@ -36,6 +36,12 @@ public class Device
         return sb.ToString();
     }
 
+    [STJ.JsonIgnore]
+    public ConcurrentDictionary<string, SensorReading> Sensors { get; } = new(StringComparer.Ordinal);
+
+    [STJ.JsonPropertyName("sensors"), STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, SensorReading>? SensorValues => Sensors.IsEmpty ? null : Sensors.ToDictionary(p => p.Key, p => p.Value);
+    internal bool IsGoveeH5105 { get; set; }
     public string Id { get; init; }
     public string? Name { get; set; }
 
@@ -202,3 +208,5 @@ public class Device
         }
     }
 }
+
+public sealed record SensorReading(double Value, DateTimeOffset LastReceived, string Receiver, bool Available);

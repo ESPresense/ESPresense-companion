@@ -62,6 +62,7 @@ public class MqttCoordinator : IMqttCoordinator, IMqttEventSink, IDisposable
             () => GetEffectiveConfig(cfg, supervisorConfigLoader),
             () => new MqttClientFactory(mqttNetLogger).CreateMqttClient(),
             _logger);
+        connection.BeforeOnline = client => InvokeAllAsync(PreparingConnectionAsync, client, nameof(PreparingConnectionAsync));
         cfg.ConfigChanged += (_, c) => connection.OnConfigChanged(c.Mqtt);
 
         _connection = connection;
@@ -77,6 +78,10 @@ public class MqttCoordinator : IMqttCoordinator, IMqttEventSink, IDisposable
         _connection.MessageReceived += OnMqttMessageReceived;
         _handlers = new MqttMessageHandlers(this, () => DiscoveryTopic, _logger);
     }
+
+    public long ConnectionVersion => _connection.ConnectionVersion;
+    public bool IsReadOnly => _connection.IsReadOnly;
+    public event Func<IMqttClient, Task>? PreparingConnectionAsync;
 
     public string DiscoveryTopic => _connection.DiscoveryTopic;
 
@@ -171,7 +176,7 @@ public class MqttCoordinator : IMqttCoordinator, IMqttEventSink, IDisposable
             if (route == null)
                 await InvokeAllAsync(MqttMessageReceivedAsync, arg, nameof(MqttMessageReceivedAsync));
             else
-                await _handlers.DispatchAsync(route, payload);
+                await _handlers.DispatchAsync(route, payload, arg.ApplicationMessage.Retain);
         }
         catch (MqttMessageProcessingException ex)
         {

@@ -14,6 +14,7 @@ internal interface IMqttConnection
 
     /// <summary>The Home Assistant discovery prefix of the current connection (<c>homeassistant</c> until the first connect).</summary>
     string DiscoveryTopic { get; }
+    long ConnectionVersion { get; }
 
     /// <summary>The connected client, connecting (or reconnecting after a config change) first if needed.</summary>
     Task<IMqttClient> GetClientAsync(CancellationToken ct = default);
@@ -94,6 +95,10 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
     internal TimeSpan ReconnectDelay { get; init; } = TimeSpan.FromSeconds(30);
 
     public event Func<MqttApplicationMessageReceivedEventArgs, Task>? MessageReceived;
+
+    public Func<IMqttClient, Task>? BeforeOnline { get; set; }
+    private long _connectionVersion;
+    public long ConnectionVersion => Interlocked.Read(ref _connectionVersion);
 
     public string DiscoveryTopic => _discoveryTopic;
 
@@ -222,6 +227,7 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
         if (config == null)
             throw new InvalidOperationException("No MQTT server setup, fix your config.yaml");
 
+        _discoveryTopic = config.DiscoveryTopic; // retained configs can arrive during subscription
         var mqttClient = _createClient();
         mqttClient.ApplicationMessageReceivedAsync += OnApplicationMessageReceived;
 
@@ -244,11 +250,15 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
 
             try
             {
-                if (readOnlyReason == MqttReadOnly.Reason.None)
-                    await mqttClient.PublishStringAsync(MqttTopics.CompanionStatus, MqttTopics.Online, retain: true).ConfigureAwait(false);
-
+                // Observe retained leases and aliases before resetting availability. A standby
+                // instance must not reset fields belonging to the active sensor publisher.
                 foreach (var filter in MqttTopics.Subscriptions(config.DiscoveryTopic))
                     await mqttClient.SubscribeAsync(filter).ConfigureAwait(false);
+                if (readOnlyReason == MqttReadOnly.Reason.None && BeforeOnline != null)
+                    await BeforeOnline(mqttClient).ConfigureAwait(false);
+                if (readOnlyReason == MqttReadOnly.Reason.None)
+                    await mqttClient.PublishStringAsync(MqttTopics.CompanionStatus, MqttTopics.Online, retain: true).ConfigureAwait(false);
+                Interlocked.Increment(ref _connectionVersion);
             }
             catch (Exception ex)
             {

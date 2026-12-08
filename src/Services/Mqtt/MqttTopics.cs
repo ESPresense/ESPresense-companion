@@ -6,6 +6,7 @@ namespace ESPresense.Services;
 /// </summary>
 internal static class MqttTopics
 {
+    public const string HomeAssistantStatus = "homeassistant/status";
     public const string Root = "espresense";
 
     /// <summary>Retained companion availability ("online"/"offline"); also the last-will topic.</summary>
@@ -40,6 +41,9 @@ internal static class MqttTopics
     public static string DeviceMessage(string deviceId, string nodeId) => $"espresense/devices/{deviceId}/{nodeId}";
     public static string DeviceSettings(string deviceId) => $"espresense/settings/{deviceId}/config";
     public static string DeviceAttributes(string deviceId) => $"espresense/companion/{deviceId}/attributes";
+    public static string SensorState(string id, string field) => $"espresense/companion/{id}/sensors/{field}";
+    public static string SensorAvailability(string id, string field) => SensorState(id, field) + "/availability";
+    public static string SensorDiscoveryFilter(string prefix) => $"{prefix}/sensor/+/config";
     public static string DeviceTrackerDiscoveryFilter(string discoveryTopic) => $"{discoveryTopic}/device_tracker/+/config";
 
     /// <summary>Every topic under one node, for clearing its retained state: <c>espresense/rooms/{node}/#</c>.</summary>
@@ -62,12 +66,15 @@ internal static class MqttTopics
     /// </summary>
     public static IReadOnlyList<string> Subscriptions(string discoveryTopic) =>
     [
+        CompanionLeasePrefix + "+",
+        CompanionStatus,
         "espresense/devices/+/+",
         "espresense/settings/+/config",
         "espresense/rooms/+/+",
         "espresense/rooms/*/+/set",
         DeviceTrackerDiscoveryFilter(discoveryTopic),
+        SensorDiscoveryFilter(discoveryTopic),
+        HomeAssistantStatus,
         "espresense/companion/+/attributes",
-        CompanionLeasePrefix + "+",
     ];
 }

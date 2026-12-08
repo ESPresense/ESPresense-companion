@@ -357,3 +357,11 @@ devices:
 # Devices to NOT track
 exclude_devices:
   - id: "iBeacon:e5ca1ade-f007-ba11-0000-000000000000-*" # These are junk, we alias them to node:*
+
+# Sensor-only BLE device: all receivers update the same Home Assistant device.
+# devices:
+#   - id: name:gvh5105_1128
+#     name: Upstairs Govee
+#     track: false
+#     sensors: true
+#     sensor_timeout_secs: 300

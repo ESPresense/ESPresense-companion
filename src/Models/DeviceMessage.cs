@@ -5,6 +5,15 @@ namespace ESPresense.Models
     public class DeviceMessage
     {
 
+        [JsonPropertyName("temp")]
+        public double? Temperature { get; set; }
+
+        [JsonPropertyName("rh")]
+        public double? Humidity { get; set; }
+
+        [JsonPropertyName("batt")]
+        public double? Battery { get; set; }
+
         [JsonPropertyName("distance")]
         public double Distance { get; set; }
 

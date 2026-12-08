@@ -25,7 +25,7 @@ internal sealed record DeviceSettingsRoute(string Topic, string DeviceId) : Mqtt
 internal sealed record DeviceAttributesRoute(string Topic, string DeviceId) : MqttRoute(Topic);
 
 /// <summary><c>{discovery prefix}/device_tracker/{discovery id}/config</c></summary>
-internal sealed record DiscoveryRoute(string Topic, string DiscoveryId) : MqttRoute(Topic);
+internal sealed record DiscoveryRoute(string Topic, string DiscoveryId, string Component = "device_tracker") : MqttRoute(Topic);
 
 /// <summary>
 /// Maps an inbound topic to a <see cref="MqttRoute"/>. Pure: no I/O, no state beyond the discovery prefix.
@@ -46,8 +46,9 @@ internal sealed class MqttTopicRouter
         var parts = topic.Split('/');
 
         // Checked first, so a discovery prefix of "espresense" still routes discovery messages as before.
-        if (parts is [var prefix, MqttTopics.DeviceTrackerComponent, var discoveryId, MqttTopics.ConfigSegment] && prefix == DiscoveryTopic)
-            return new DiscoveryRoute(topic, discoveryId);
+        if (parts is [var prefix, var component, var discoveryId, MqttTopics.ConfigSegment] && prefix == DiscoveryTopic
+            && component is "device_tracker" or "sensor")
+            return new DiscoveryRoute(topic, discoveryId, component);
 
         return parts switch
         {
