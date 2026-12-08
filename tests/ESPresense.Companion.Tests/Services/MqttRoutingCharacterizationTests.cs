@@ -77,7 +77,7 @@ public class MqttRoutingCharacterizationTests
         yield return Case("espresense/rooms/node-1/absorption/set", "1", "MqttMessageReceived topic=espresense/rooms/node-1/absorption/set");
         yield return Case("espresense/settings/dev-1/other", "{}", "MqttMessageReceived topic=espresense/settings/dev-1/other");
         yield return Case("espresense/devices/dev-1", "{}", "MqttMessageReceived topic=espresense/devices/dev-1");
-        yield return Case("homeassistant/sensor/x/config", "{}", "MqttMessageReceived topic=homeassistant/sensor/x/config");
+        yield return Case("homeassistant/sensor/x/config", "{}", "Malformed");
         yield return Case("other/device_tracker/x/config", "{}", "MqttMessageReceived topic=other/device_tracker/x/config");
         yield return Case("some/other/topic", "payload", "MqttMessageReceived topic=some/other/topic");
     }

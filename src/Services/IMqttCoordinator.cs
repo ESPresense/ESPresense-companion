@@ -8,6 +8,9 @@ public interface IMqttCoordinator
 {
     // Properties
     string DiscoveryTopic { get; }
+    long ConnectionVersion { get; }
+    bool IsReadOnly { get; }
+    event Func<IMqttClient, Task>? PreparingConnectionAsync;
 
     /// <summary>True when nothing may be published: <see cref="EnqueueAsync"/> only logs the intent.</summary>
     bool IsReadOnly { get; }

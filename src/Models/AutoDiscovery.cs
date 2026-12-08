@@ -4,13 +4,17 @@ using Microsoft.Extensions.Logging.Abstractions;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using TextExtensions;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace ESPresense.Models;
 
 public class AutoDiscovery
 {
     private readonly ILogger _logger;
-    private bool _sent;
+    private string? _sentPayload;
+    private string? _sentPrefix;
+    private Device? _device;
 
     public DiscoveryRecord Message { get; set; }
     public string DiscoveryId { get; internal set; }
@@ -19,6 +23,7 @@ public class AutoDiscovery
     public AutoDiscovery(string component, Device dev, string? discoveryId = null, string? sourceType = null, ILogger<AutoDiscovery>? logger = null)
     {
         _logger = logger ?? NullLogger<AutoDiscovery>.Instance;
+        _device = dev;
         DiscoveryId = discoveryId ?? $"espresense-{dev.Id}".ToSnakeCase();
         Component = component;
 
@@ -29,14 +34,7 @@ public class AutoDiscovery
             StateTopic = MqttTopics.CompanionDeviceState(dev.Id),
             JsonAttributesTopic = MqttTopics.DeviceAttributes(dev.Id),
             EntityStatusTopic = MqttTopics.CompanionStatus,
-            Device = new DeviceRecord()
-            {
-                Name = dev.Name ?? dev.Id,
-                Manufacturer = "ESPresense",
-                Model = "Companion",
-                SwVersion = "1.0.0",
-                Identifiers = new[] { $"espresense-{dev.Id}" }
-            },
+            Device = DeviceMetadata(dev),
             Origin = new OriginRecord { Name = "ESPresense Companion" },
             SourceType = sourceType
         };
@@ -50,20 +48,84 @@ public class AutoDiscovery
         Message = message;
     }
 
+    public void Invalidate() => _sentPayload = null;
+
     public async Task Send(IMqttCoordinator mqtt)
     {
-        if (_sent) return;
-        _sent = true;
-
+        if (_device != null)
+        {
+            Message.Device = DeviceMetadata(_device);
+            if (Component == "device_tracker") Message.Name = _device.Name;
+        }
+        var payload = MqttPayloads.Discovery(Message);
+        if (_sentPayload == payload && _sentPrefix == mqtt.DiscoveryTopic) return;
         _logger.LogDebug("[+] Discovery {Component} {DiscoveryId}", Component, DiscoveryId);
-        await mqtt.EnqueueAsync(MqttTopics.DiscoveryConfig(mqtt.DiscoveryTopic, Component, DiscoveryId),
-            MqttPayloads.Discovery(Message), true);
+        await mqtt.EnqueueAsync(MqttTopics.DiscoveryConfig(mqtt.DiscoveryTopic, Component, DiscoveryId), payload, true);
+        _sentPayload = payload;
+        _sentPrefix = mqtt.DiscoveryTopic;
     }
 
     public async Task Delete(IMqttCoordinator mqtt)
     {
         _logger.LogDebug("[-] Discovery {Component} {DiscoveryId}", Component, DiscoveryId);
         await mqtt.EnqueueAsync(MqttTopics.DiscoveryConfig(mqtt.DiscoveryTopic, Component, DiscoveryId), null, true);
+        Invalidate();
+    }
+
+    internal static DeviceRecord DeviceMetadata(Device device)
+    {
+        var name = device.Name ?? device.Id;
+        var h5105 = device.IsGoveeH5105 || name.StartsWith("GVH5105_", StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("Govee_H5105_", StringComparison.OrdinalIgnoreCase)
+            || device.Id.StartsWith("name:gvh5105_", StringComparison.OrdinalIgnoreCase)
+            || device.Id.StartsWith("name:govee_h5105_", StringComparison.OrdinalIgnoreCase);
+        return new DeviceRecord
+        {
+            Name = name,
+            Identifiers = [$"espresense-{device.Id}"],
+            Manufacturer = h5105 ? "Govee" : "ESPresense",
+            Model = h5105 ? "H5105" : "Companion",
+            SwVersion = h5105 ? null : "1.0.0"
+        };
+    }
+
+    internal static readonly string[] SensorFields = ["temperature", "humidity", "battery"];
+
+    internal static AutoDiscovery Sensor(Device device, string field, int timeout)
+    {
+        if (!SensorFields.Contains(field)) throw new ArgumentOutOfRangeException(nameof(field));
+        // Hash the full ID: lossy punctuation replacement would merge distinct devices.
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(device.Id.ToLowerInvariant()))).ToLowerInvariant();
+        var result = new AutoDiscovery("sensor", device);
+        result.DiscoveryId = $"espresense-sensor-{hash}-{field}";
+        result.Message = new DiscoveryRecord
+        {
+            Name = field == "temperature" ? "Temperature" : field == "humidity" ? "Humidity" : "Battery",
+            UniqueId = $"espresense-companion-{device.Id}-{field}",
+            StateTopic = MqttTopics.SensorState(device.Id, field),
+            DeviceClass = field,
+            UnitOfMeasurement = field == "temperature" ? "°C" : "%",
+            StateClass = "measurement",
+            EntityCategory = field == "battery" ? "diagnostic" : null,
+            ExpireAfter = timeout,
+            Availability = [new AvailabilityRecord { Topic = MqttTopics.CompanionStatus },
+                new AvailabilityRecord { Topic = MqttTopics.SensorAvailability(device.Id, field) }],
+            AvailabilityMode = "all",
+            Device = DeviceMetadata(device),
+            Origin = new OriginRecord { Name = "ESPresense Companion" }
+        };
+        return result;
+    }
+
+    internal static string? DeviceIdFromStateTopic(string component, string? topic)
+    {
+        if (topic == null) return null;
+        var parts = topic.Split('/');
+        if (component == "device_tracker" && parts is ["espresense", "companion", var id] && id.Length > 0)
+            return id;
+        if (component == "sensor" && parts is ["espresense", "companion", var sensorId, "sensors", var field]
+            && sensorId.Length > 0 && SensorFields.Contains(field)) return sensorId;
+        return null;
     }
 
     internal static bool TryDeserialize(string topic, string payload, out AutoDiscovery? msg, string discoveryTopic = "homeassistant", ILogger<AutoDiscovery>? logger = null)
@@ -112,8 +174,21 @@ public class AutoDiscovery
         }
     }
 
+    public class AvailabilityRecord
+    {
+        [JsonPropertyName("topic")] public string? Topic { get; set; }
+    }
+
     public class DiscoveryRecord
     {
+        [JsonPropertyName("device_class")] public string? DeviceClass { get; set; }
+        [JsonPropertyName("unit_of_measurement")] public string? UnitOfMeasurement { get; set; }
+        [JsonPropertyName("state_class")] public string? StateClass { get; set; }
+        [JsonPropertyName("entity_category")] public string? EntityCategory { get; set; }
+        [JsonPropertyName("expire_after")] public int? ExpireAfter { get; set; }
+        [JsonPropertyName("availability")] public AvailabilityRecord[]? Availability { get; set; }
+        [JsonPropertyName("availability_mode")] public string? AvailabilityMode { get; set; }
+
         [JsonPropertyName("name")] public string? Name { get; set; }
 
         [JsonPropertyName("unique_id")] public string? UniqueId { get; set; }

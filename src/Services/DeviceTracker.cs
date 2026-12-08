@@ -1,3 +1,4 @@
+using MQTTnet;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -52,6 +53,13 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
 
         mqtt.MqttMessageMalformed += (s, e) => { tele.IncrementMalformedMessages(); };
 
+        mqtt.MqttMessageReceivedAsync += e =>
+        {
+            if (e.ApplicationMessage.Topic == MqttTopics.HomeAssistantStatus && e.ApplicationMessage.ConvertPayloadToString() == "online")
+                InvalidateDiscovery();
+            return Task.CompletedTask;
+        };
+        mqtt.PreparingConnectionAsync += _ => { InvalidateDiscovery(); return Task.CompletedTask; };
         mqtt.PreviousDeviceDiscovered += (s, arg) => OnPreviousDeviceDiscovered(arg);
         mqtt.DeviceMessageReceivedAsync += OnDeviceMessageReceivedAsync;
 
@@ -91,6 +99,7 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
     /// </summary>
     internal void OnPreviousDeviceDiscovered(PreviousDeviceDiscoveredEventArgs arg)
     {
+        if (arg.Component != "device_tracker") return;
         if (arg.AutoDiscover == null)
         {
             // A stale entry had no echo (e.g. read-only mode publishes nothing), so this clear is a real external one.
@@ -147,6 +156,12 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
             _logger.LogInformation("[+] Track: {Device} (disc)", d);
             return d;
         });
+    }
+
+    private void InvalidateDiscovery()
+    {
+        foreach (var device in state.Devices.Values)
+            foreach (var discovery in device.HassAutoDiscovery) discovery.Invalidate();
     }
 
     private string? FindDeviceIdByDiscoveryId(string discoveryId)
@@ -230,7 +245,14 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
             if (!state.Devices.TryGetValue(deviceId, out var device)) continue; // removed while pending
             var trackChanged = await CheckDeviceAsync(device);
             if (device.Track)
+            {
+                if (device.Scenarios.Count == 0)
+                {
+                    device.KalmanFilter.Settings = state.KalmanSettings;
+                    foreach (var scenario in state.ScenarioFactory.Create(device)) device.Scenarios.Add(scenario);
+                }
                 MarkForLocate(device.Id);
+            }
             else
                 globalEventDispatcher.OnDeviceChanged(device, trackChanged);
         }
@@ -243,6 +265,10 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
             await Task.Delay(TimeSpan.FromSeconds(1), stoppingToken);
 
             MarkIdleDevices(DateTime.UtcNow);
+            foreach (var device in state.Devices.Values.Where(d => d.Track))
+                foreach (var discovery in device.HassAutoDiscovery)
+                    try { await discovery.Send(mqtt); }
+                    catch (Exception ex) { _logger.LogWarning(ex, "Failed tracker discovery for {DeviceId}", device.Id); }
         }
     }
 

@@ -292,6 +292,15 @@ namespace ESPresense.Models
 
     public partial class ConfigDevice
     {
+        [YamlMember(Alias = "track")]
+        public bool Track { get; set; } = true;
+
+        [YamlMember(Alias = "sensors")]
+        public bool Sensors { get; set; }
+
+        [YamlMember(Alias = "sensor_timeout_secs")]
+        public int SensorTimeoutSecs { get; set; } = 300;
+
         [YamlMember(Alias = "name")]
         public string? Name { get; set; }
 

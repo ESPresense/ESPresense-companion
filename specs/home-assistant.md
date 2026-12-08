@@ -42,7 +42,7 @@ The application root is `espresense`, independently of the discovery prefix. Dev
 
 Sensor field names are `temperature`, `humidity`, and `battery`.
 
-Subscribe to device reports on `espresense/devices/+/+`, device settings on `espresense/settings/+/config`, node messages on `espresense/rooms/+/+`, broadcast commands on `espresense/rooms/*/+/set`, Companion attributes, leases, and owned tracker/sensor discovery. The `*` in the broadcast node segment is literal, not an MQTT wildcard.
+Subscribe to device reports on `espresense/devices/+/+`, device settings on `espresense/settings/+/config`, node messages on `espresense/rooms/+/+`, broadcast commands on `espresense/rooms/*/+/set`, Companion attributes and availability, leases, and owned tracker/sensor discovery. The `*` in the broadcast node segment is literal, not an MQTT wildcard.
 
 Discovery uses `{prefix}/{component}/{discoveryId}/config`, without the optional HA discovery node segment. Use a separate retained config for each entity. The entity configs share a device identifier; they do not need a bundled discovery message to appear on one HA device.
 
@@ -133,7 +133,16 @@ Location tracking follows `devices` and `exclude_devices` rules. Match IDs and n
 
 A device with a valid saved anchor is eligible for tracking independently of ordinary ID/name rules. Exclusions prevent discovery restoration. Device reports used for locating require a receiver with configured map coordinates. Group location measurements by device ID, then by receiving node.
 
-Enable sensors with per-device `sensors: true`, default false. Sensor enrollment is independent of location tracking and requires neither an anchor nor mapped receiver coordinates. Sensor enrollment does not enable location tracking. Apply exclusion rules to sensor enrollment.
+Enable sensors with per-device `sensors: true`, default false. Device entries enable location tracking by default; `track: false` selects sensor-only enrollment. Sensor entries use an explicit device ID rather than a wildcard.
+
+```yaml
+devices:
+  - id: name:gvh5105_1128
+    name: Upstairs Govee
+    track: false
+    sensors: true
+    sensor_timeout_secs: 300
+``` Sensor enrollment is independent of location tracking and requires neither an anchor nor mapped receiver coordinates. Sensor enrollment does not enable location tracking. Apply exclusion rules to sensor enrollment.
 
 Disabling location tracking removes the tracker entity and leaves enrolled sensors intact. Disabling sensors removes sensor entities and leaves an eligible tracker intact. An enrolled sensor field is discovered when its first valid value arrives, including zero. Missing fields and temporary expiry do not delete discovery.
 
