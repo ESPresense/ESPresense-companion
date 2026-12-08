@@ -231,10 +231,17 @@ internal sealed class DiscoveryHandler(IMqttEventSink sink, Func<string> discove
             }
 
             if (!AutoDiscovery.TryDeserialize(topic, payload, out var msg, discoveryTopic(), discoveryLogger) || msg == null)
+            {
+                if (route.Component == "sensor") return Task.CompletedTask; // The sensor namespace is shared with other publishers.
                 throw new MqttMessageProcessingException("Failed to deserialize discovery message", topic, payload, "Discovery");
+            }
 
             if (AutoDiscovery.DeviceIdFromStateTopic(msg.Component, msg.Message.StateTopic) == null)
+            {
+                // Companion diagnostics also use origin.name=ESPresense Companion, but are not BLE fields.
+                if (route.Component == "sensor") return Task.CompletedTask;
                 throw new MqttMessageProcessingException("Invalid Companion discovery state topic", topic, payload, "Discovery");
+            }
 
             sink.RaisePreviousDeviceDiscovered(new PreviousDeviceDiscoveredEventArgs
             {
