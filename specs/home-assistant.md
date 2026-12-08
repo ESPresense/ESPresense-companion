@@ -63,13 +63,13 @@ All entities for this Govee use the same `device.identifiers`. Each entity has i
 
 Receiver node, RSSI, room assignment, and friendly name do not affect identity. Two Govees remain two devices even when their model, room, or friendly name matches. Companion's device identity is independent of the native Govee integration's identity; enabling both integrations leaves their devices separate.
 
-Use the tracker discovery ID supplied by restoration, or derive it from `espresense-{id}` using the existing `ToSnakeCase()` convention. Derive distinct sensor discovery IDs deterministically. Detect sanitization collisions without changing established tracker discovery topics.
+A tracker discovery ID is stable, derives from `espresense-{id}`, and uses only letters, digits, underscores, and hyphens. Preserve restored discovery IDs. Sensor discovery IDs are deterministic and distinct from the tracker and each other. Different device IDs must not collide after conversion to discovery IDs.
 
 A friendly-name change updates discovery labels without changing entity or device IDs. A configured ID alias changes the reporting identity: remove discovery and retained state for retired IDs when they are no longer claimed. An alias change does not promise continuity of HA entity registry IDs. Never infer device equivalence from a model name or four-character name suffix.
 
 ## Device metadata and discovery
 
-Use one metadata record across the device's tracker and sensors. Its `name` is the configured or advertised friendly name, falling back to the device ID. For a reliably identified Govee H5105, use manufacturer `Govee` and model `H5105`. Do not publish Companion's version as the Govee's firmware version.
+Publish consistent device metadata across the tracker and sensors. Its `name` is the configured or advertised friendly name, falling back to the device ID. For a reliably identified Govee H5105, use manufacturer `Govee` and model `H5105`. Do not publish Companion's version as the Govee's firmware version.
 
 Tracker-only devices without physical-device metadata use manufacturer `ESPresense`, model `Companion`, and compatibility `sw_version: "1.0.0"`. Discovery ownership is `origin.name: "ESPresense Companion"`.
 
@@ -131,9 +131,9 @@ Use HA display-unit conversion and user entity naming. Publish receiver IDs and 
 
 Location tracking follows `devices` and `exclude_devices` rules. Match IDs and names case-insensitively. Ordinary rule evaluation checks exclusions first, then literal ID, literal name, ID glob, and name glob. A literal ID entry can supply a friendly name.
 
-A valid persisted anchor enables tracking through the anchor path before ordinary rule evaluation. Discovery restoration checks exclusions before constructing a device. Device reports used for locating require a receiver with configured map coordinates. Group location measurements by device ID, then by receiving node.
+A device with a valid saved anchor is eligible for tracking independently of ordinary ID/name rules. Exclusions prevent discovery restoration. Device reports used for locating require a receiver with configured map coordinates. Group location measurements by device ID, then by receiving node.
 
-Enable sensors with per-device `sensors: true`, default false. Sensor enrollment is independent of location tracking and requires neither an anchor nor mapped receiver coordinates. Sensor ingestion does not turn tracking on or create location scenarios. Apply exclusion rules to sensor enrollment.
+Enable sensors with per-device `sensors: true`, default false. Sensor enrollment is independent of location tracking and requires neither an anchor nor mapped receiver coordinates. Sensor enrollment does not enable location tracking. Apply exclusion rules to sensor enrollment.
 
 Disabling location tracking removes the tracker entity and leaves enrolled sensors intact. Disabling sensors removes sensor entities and leaves an eligible tracker intact. An enrolled sensor field is discovered when its first valid value arrives, including zero. Missing fields and temporary expiry do not delete discovery.
 
@@ -145,15 +145,15 @@ A node publishes the following on `espresense/devices/name:gvh5105_1128/{nodeId}
 {"id":"name:gvh5105_1128","name":"GVH5105_1128","rssi":-79,"distance":1.2,"temp":21.6,"rh":47.5,"batt":100}
 ```
 
-Consume the generic firmware fields `temp` in Celsius, `rh` in percent, and `batt` in percent. Each is optional; absence is distinct from zero. Reject nonfinite values and humidity or battery outside 0–100. Model-specific temperature validation belongs to the firmware decoder.
+Consume the generic firmware fields `temp` in Celsius, `rh` in percent, and `batt` in percent. Each is optional; absence is distinct from zero. Reject nonfinite values and humidity or battery outside 0–100. Firmware reports contain temperatures validated for their sensor model.
 
-For each device and field, keep the latest valid value, reception time, and source receiver. Serialized ingestion order breaks ties. Do not average receiver copies or select by RSSI. Reports from any receiver can update the same field, including receivers without map coordinates.
+For each device and field, keep the latest valid value, reception time, and source receiver. Apply reports in reception order. Do not average receiver copies or select by RSSI. Reports from any receiver can update the same field, including receivers without map coordinates.
 
 A missing or invalid field neither replaces its value nor refreshes its deadline. A valid identical value refreshes its own deadline. Battery-only reports do not keep an old temperature available.
 
 “Latest” means most recently received valid field. Firmware reports do not provide a sensor sample timestamp or sequence number, and a receiver can repeat a cached value. Reception freshness therefore does not establish the age of the physical measurement.
 
-A retained inbound report does not make a sensor available after restart. Require live reports to establish freshness; preserve the inbound MQTT retained flag through ingestion.
+A retained inbound report does not make a sensor available after restart. Require live, non-retained reports to establish freshness.
 
 ## Sensor state and freshness
 
@@ -169,11 +169,11 @@ On Companion startup, mark owned field availability offline before publishing Co
 
 The tracker state is the resolved room name, otherwise floor name, otherwise `not_home`. Use names rather than room or floor IDs. Publish state retained when it changes from the last successful publication.
 
-Receiver readings and locator scenarios use `timeout`, default 30 seconds, to determine freshness. Re-evaluate idle tracked devices when their last calculation is older than the device timeout. `away_timeout` does not add a separate away delay.
+Presence readings use `timeout`, default 30 seconds, to determine freshness. Re-evaluate presence after the timeout even when no new reports arrive. `away_timeout` does not add a separate away delay.
 
 An anchor fixes position, not presence: an anchored device is present while at least one receiver reading is fresh. An absent anchored device reports `not_home` and can still report its anchor coordinates.
 
-Attributes are retained independently from state. Publish attributes when there is a location and it changes, the state changes, or a previous attributes publication failed. With no selected scenario, publish `not_home` without new position attributes; this does not clear retained attributes.
+Attributes are retained independently from state. Publish attributes when there is a location and it changes, the state changes, or a previous attributes publication failed. When no location can be determined, publish `not_home` without new position attributes; this does not clear retained attributes.
 
 A located device's attributes can be:
 
@@ -194,17 +194,17 @@ The attributes' `source_type` is `espresense`; discovery's is `bluetooth`. Ancho
 
 `gps.report` defaults false. When enabled, convert local coordinates using the configured GPS origin and rotation, and add configured elevation to local Z. Include `latitude`, `longitude`, and `elevation`.
 
-Preserve MQTT attribute serialization: null and default-valued non-nullable values are omitted, so zero coordinates can be absent. Nullable values follow nullable default semantics. State and attributes retry independently; advance successful-publication bookkeeping only after the publish succeeds.
+Omit unknown attributes rather than publishing null. Zero coordinates may be omitted. State and attributes retry independently; a failed publication must not suppress a later retry.
 
 ## Discovery publication and recovery
 
-Publish retained configs for enabled entities under the configured discovery prefix. Keep discovery publication independent of movement. Retry a failed config publication, and allow rediscovery after reconnect, name changes, disable/re-enable, and HA birth. Mark a config sent only after successful publication.
+Publish retained configs for enabled entities under the configured discovery prefix. Keep discovery publication independent of movement. Retry a failed config publication, and allow rediscovery after reconnect, name changes, disable/re-enable, and HA birth. A failed publication must not suppress rediscovery.
 
-Restore Companion-owned trackers and enrolled sensors from retained configs. Recognize ownership by `origin.name` and validate the component and state-topic shape. Key owned discovery by component and discovery ID. Foreign publishers' messages do not create Companion devices.
+Restore Companion-owned trackers and enrolled sensors from retained configs. Recognize ownership by `origin.name` and validate the component and state-topic shape. Distinguish discovery registrations by both component and discovery ID. Foreign publishers' messages do not create Companion devices.
 
-Tracker restoration preserves the discovery ID and name, ignores `node:` devices and excluded devices, and queues normal eligibility evaluation. Retained attributes restore `last_seen` only when the corresponding in-memory device exists and its last seen is unset.
+Tracker restoration preserves the discovery ID and name, ignores `node:` devices and excluded devices, and applies tracking eligibility. Retained attributes restore an unset `last_seen` for a known device.
 
-An empty discovery payload deletes that entity's registration. An external tracker discovery clear removes the matching in-memory tracker device and notifies clients; it does not create a permanent exclusion or perform full retained-topic cleanup. Distinguish self-published deletion echoes from external clears. Tracker untrack clears have a five-minute in-memory echo guard. Sensor clears affect the sensor enrollment rather than deleting an otherwise tracked device.
+An empty discovery payload deletes that entity's registration. An external tracker discovery clear removes the matching tracker from Companion and notifies clients; it does not create a permanent exclusion or perform full retained-topic cleanup. Distinguish self-published deletion echoes from external clears. For five minutes after Companion clears an untracked entity's discovery, its echoed clear must not remove the device from Companion. Sensor clears affect the sensor enrollment rather than deleting an otherwise tracked device.
 
 ## Deletion and retention
 
@@ -212,7 +212,7 @@ Explicit or bulk device deletion clears owned discovery, retained tracker state 
 
 On sensor disable, exclusion, or retirement of an ID, clear its owned sensor configs and retained availability. Remove tracker discovery when tracker eligibility also ends. Expiry alone leaves discovery registered and marks affected fields unavailable. Do not delete messages owned by firmware or other integrations.
 
-Wait 30 seconds for restoration before the first inactive-device cleanup, then check every ten minutes. `device_retention` defaults to 30 days. Remove devices whose last seen predates that retention window. A restored device without a last seen receives a provisional timestamp persisted to retained attributes before accepting the stamp in memory; the stamp can contain only `last_seen`. Repeated restarts must not keep an unseen device forever.
+Wait 30 seconds for restoration before the first inactive-device cleanup, then check every ten minutes. `device_retention` defaults to 30 days. Remove devices whose last seen predates that retention window. A restored device without a last seen receives a provisional timestamp published to retained attributes before using it for retention; the stamp can contain only `last_seen`. Repeated restarts must not keep an unseen device forever.
 
 Alias changes retire old IDs only when they are no longer claimed. Remove their discovery and retained Companion state. Restoration must not resurrect excluded or retired IDs.
 
@@ -220,7 +220,7 @@ Alias changes retire old IDs only when they are no longer claimed. Remove their 
 
 A publishing connection sets retained `espresense/companion/status = online` and registers a retained `offline` last will. Host shutdown drops the MQTT connection so the broker emits the will. An out-of-range device reports `not_home`; Companion's disconnection makes its entities unavailable.
 
-Location reporting runs while holding the shared `locating` lease. Leases last 120 seconds and renew every 30 seconds. Discovery and cleanup are not implicitly fenced by that locator loop. Sensor publishers must coordinate ownership so competing instances do not publish conflicting values, availability, or deletes.
+Location reporting runs while holding the shared `locating` lease. Leases last 120 seconds and renew every 30 seconds. Coordinate sensor publication, availability, and deletion ownership so competing instances do not publish conflicting results.
 
 The application topic root, Companion availability, and device/entity identifiers have no instance namespace. Different MQTT client IDs prevent client-session collisions but do not isolate two publishing instances' HA entities.
 
@@ -228,17 +228,17 @@ The application topic root, Companion availability, and device/entity identifier
 
 `mqtt.read_only: true` connects, subscribes, and processes incoming messages without publishing anything: discovery, deletions, state, availability, settings, commands, and leases are all suppressed. Log attempted publication. For compatibility, a case-insensitive client-ID substring `read` also enables read-only operation and emits a deprecation warning.
 
-A read-only connection neither publishes online status nor registers an offline will. It cannot mark the publishing Companion unavailable. A logged read-only publish attempt can return success to application callers; that success does not mean a broker message was written.
+A read-only connection neither publishes online status nor registers an offline will. It cannot mark the publishing Companion unavailable.
 
 ## Add on ingress and browser access
 
-Serve the prebuilt UI, controller APIs, WebSocket endpoint, health endpoint, Swagger, and MCP endpoint through the application. Build API and WebSocket URLs relative to the app base so HA ingress prefixes work. Rebase relative assets and the UI runtime base for deep links when ingress strips its prefix before proxying.
+Serve the prebuilt UI, controller APIs, WebSocket endpoint, health endpoint, Swagger, and MCP endpoint through the application. Build API and WebSocket URLs relative to the app base so HA ingress prefixes work. Deep links must load the correct UI assets when ingress strips its prefix before proxying.
 
 Content-hashed assets use long-lived public caching. The shell, version file, and other UI content require revalidation with ETags so an add-on update loads the matching assets.
 
 The add-on ingress proxy supplies its access boundary. The application does not map HA users or apply HA authentication middleware to direct container/API access.
 
-Stable and beta add-on manifests live in [ESPresense/hassio-addons](https://github.com/ESPresense/hassio-addons); release channels and notifications are defined in [BUILDING.md](../BUILDING.md#release-channels-and-image-tags).
+Stable releases publish versioned and `latest` container tags and update the stable add-on. Beta releases publish prerelease and `beta` tags and update the beta add-on. Main builds use edge tags; pull request builds use PR-specific tags.
 
 ## Verification
 
@@ -252,5 +252,3 @@ Verify the MQTT contract and Home Assistant registry together:
 - Discovery retries, prefix changes, read-only mode, exclusions, aliases, external clears, deletion echoes, and inactive-device cleanup preserve identity and affect only owned topics.
 - Position state and attributes preserve room/floor naming, anchor presence, GPS behavior, omission rules, retained-state behavior, and independent publish retries.
 - Supervisor broker lookup, TLS validation, read-only connections, lease ownership, and ingress deep links retain their connection and access behavior.
-
-Wire-format coverage is in [DevicePublishContractTests](../tests/ESPresense.Companion.Tests/Services/DevicePublishContractTests.cs), [DeviceStatePublisherTests](../tests/ESPresense.Companion.Tests/Services/DeviceStatePublisherTests.cs), [DeviceTrackerTests](../tests/ESPresense.Companion.Tests/DeviceTrackerTests.cs), [MqttConnectionTests](../tests/ESPresense.Companion.Tests/Services/MqttConnectionTests.cs), and [SpaIndexTests](../tests/ESPresense.Companion.Tests/Utils/SpaIndexTests.cs).

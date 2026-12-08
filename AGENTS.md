@@ -27,7 +27,7 @@
 - State intended behavior directly. Do not qualify it with "currently" or recount old implementations, abandoned designs, or implementation status.
 - A merged spec is a simple, accurate contract, not a proposal. Keep proposal discussion, unresolved review questions, and implementation progress in the PR; do not put "proposed" or future-work sections in the spec.
 - Write client and integration contracts from the consumer's point of view: what to send, what comes back, and observable behavior. Show concrete JSON, MQTT topics, and payload examples where applicable.
-- Keep server storage, persistence, and internal recovery details in the relevant server spec rather than mixing them into a client contract.
+- Specs define what the system must do, not how the code is organized. Include no code references: no source or test paths, classes, methods, helper names, implementation walkthroughs, or links to code. Describe persistence and recovery as required behavior. Keep implementation notes and code traceability in the PR.
 - Keep specs concise and scoped to the request. A possible future feature is not a requirement; do not turn a small change into a framework.
 - Inspect existing APIs and behavior before duplicating functionality. Prefer ordinary fields and existing mechanisms over invented modes, identifiers, endpoints, capability negotiation, or migration protocols.
 - When removing behavior, delete it and its scaffolding. Do not replace it with an "out of scope," "unsupported," or "maybe later" paragraph.
