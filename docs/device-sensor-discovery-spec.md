@@ -38,7 +38,7 @@ Use the existing single-component discovery format for this first implementation
 
 HA also supports a single `device` discovery payload containing multiple components and recommends it for devices with multiple components. Adopting that format is a separate migration decision: it must preserve existing tracker and sensor entity identities, remove superseded retained configs, and define restart and downgrade behavior before changing formats. See [MQTT discovery formats](https://www.home-assistant.io/integrations/mqtt/#discovery-messages).
 
-Joining an existing device from HA's native Govee integration is a separate review decision. The default proposal groups Companion-owned entities only. Do not invent native integration identifiers, copy a receiver MAC, or automatically add a Bluetooth connection from an unverified/random address. Cross-integration grouping needs a verified physical identity and an HA registry acceptance test. It would group devices, not automatically deduplicate equivalent entities from different integrations.
+Grouping decision: create one Companion-owned HA device per physical Govee. Its temperature, humidity, battery, and optional Companion tracker share that device. Do not join a device created by HA's native Govee integration or publish native integration identifiers or Bluetooth connections to force such a join. If both integrations are enabled, their devices and entities remain separate; cross-integration grouping is outside this feature.
 
 Do not attach the Govee to whichever ESPresense receiver currently hears it. No receiver-specific `identifiers`, `via_device`, or child-device relationship is appropriate for a multi-receiver sensor.
 
@@ -109,10 +109,10 @@ On sensor disable, exclusion, ID migration, or explicit device deletion, clear o
 7. Freshness survives HA restart correctly; Companion restart does not revive stale readings. Reconnect, failed publication, read-only mode, and custom discovery prefix are covered.
 8. Sensor disable, tracker disable, exclusion, deletion, and alias migration clean up exactly the owned topics without resurrecting entities.
 9. Discovery payload snapshots prove shared device identifiers and distinct entity unique IDs. Topic sanitization collisions have explicit tests.
-10. An HA MQTT integration acceptance test starts with an existing Companion tracker, adds the sensors, and confirms one registry device with unchanged tracker entity identity. Restart and cleanup preserve that result.
+10. An HA MQTT integration acceptance test starts with an existing Companion tracker, adds the sensors, and confirms one registry device with unchanged tracker entity identity. Restart and cleanup preserve that result. With native Govee discovery also present, Companion's entities remain grouped on their own device and the native device is unchanged.
 
 ## Implementation boundary and review decisions
 
 A follow-up implementation should separate aggregation, sensor publication, and discovery generation from the locator pipeline, then add focused tests around each boundary. This PR includes no runtime changes, config schema changes, MQTT publications, or HA registry mutations.
 
-Before implementation, settle enrollment defaults, freshness timeout, and whether native Govee registry joining is required. The proposed first increment uses per-component discovery with the existing Companion device identifier; bundled device discovery and cross-integration identity migration require their own explicit contracts.
+Before implementation, settle enrollment defaults and freshness timeout. The first increment groups Companion-owned entities on one device per Govee and uses per-component discovery with the existing Companion device identifier. Native Govee registry joining is out of scope. Bundled device discovery requires a separate migration contract.
