@@ -20,6 +20,19 @@
 - Svelte/TS: Components PascalCase (`Map.svelte`), stores/utilities in `src/ui/src/lib`.
 - Formatting: UI uses Prettier + ESLint; keep files clean before PR.
 
+## Specifications
+
+- Keep behavioral contracts in `specs/`. Read the relevant spec before changing behavior and keep it consistent with the change.
+- Work spec first, then implement and validate against it, normally in the same PR. A spec-only request authorizes documentation changes, not implementation or deployment.
+- State intended behavior directly. Do not qualify it with "currently" or recount old implementations, abandoned designs, or implementation status.
+- A merged spec is a simple, accurate contract, not a proposal. Keep proposal discussion, unresolved review questions, and implementation progress in the PR; do not put "proposed" or future-work sections in the spec.
+- Write client and integration contracts from the consumer's point of view: what to send, what comes back, and observable behavior. Show concrete JSON, MQTT topics, and payload examples where applicable.
+- Keep server storage, persistence, and internal recovery details in the relevant server spec rather than mixing them into a client contract.
+- Keep specs concise and scoped to the request. A possible future feature is not a requirement; do not turn a small change into a framework.
+- Inspect existing APIs and behavior before duplicating functionality. Prefer ordinary fields and existing mechanisms over invented modes, identifiers, endpoints, capability negotiation, or migration protocols.
+- When removing behavior, delete it and its scaffolding. Do not replace it with an "out of scope," "unsupported," or "maybe later" paragraph.
+- Keep related specs and PRs consistent without adding unrelated features.
+
 ## Testing Guidelines
 - Backend: NUnit (+ Moq). Place tests under `tests/` with `*Tests.cs` naming. Example: `TimeSpanExtensionsTests.cs`.
 - Frontend: Vitest unit tests (`pnpm -C src/ui test:unit`) and Playwright e2e (`pnpm -C src/ui test`).
