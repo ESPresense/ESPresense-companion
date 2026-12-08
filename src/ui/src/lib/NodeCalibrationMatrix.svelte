@@ -275,14 +275,14 @@
 							<tbody>
 								{#each Object.entries($calibration.matrix).sort((a, b) => a[0].localeCompare(b[0])) as [id1, n1] (id1)}
 									<tr>
-										<td style="text-align: right; white-space: nowrap;"
-											>Tx: {id1}{#if isAnchored(id1)}
-												📍{/if}</td
-										>
+										<td style="text-align: right; white-space: nowrap;">
+											Tx: {id1}{#if isAnchored(id1)}
+												📍{/if}
+										</td>
 										{#each rxColumns as id2 (id2)}
-											<td style="text-align: center; {coloring(n1[id2]?.percent)}" use:tooltip={n1[id2] ? `Map Distance ${n1[id2].mapDistance?.toFixed(1)} - Measured ${n1[id2]?.distance?.toFixed(1)} = Error ${n1[id2]?.diff?.toFixed(1)}` : 'No beacon Received in last 30 seconds'}
-												>{#if n1[id2]}{value(n1[id2], data_point)}{/if}</td
-											>
+											<td style="text-align: center; {coloring(n1[id2]?.percent)}" use:tooltip={n1[id2] ? `Map Distance ${n1[id2].mapDistance?.toFixed(1)} - Measured ${n1[id2]?.distance?.toFixed(1)} = Error ${n1[id2]?.diff?.toFixed(1)}` : 'No beacon Received in last 30 seconds'}>
+												{#if n1[id2]}{value(n1[id2], data_point)}{/if}
+											</td>
 										{/each}
 									</tr>
 								{/each}
