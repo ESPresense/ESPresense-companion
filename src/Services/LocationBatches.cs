@@ -57,14 +57,14 @@ internal sealed class LocationBatches(TimeProvider clock)
         lock (_gate) return _ready.TryGetValue(device, out _);
     }
 
-    public DeviceToNode[]? Take(Device device)
+    public DeviceToNode[]? TakeCurrent(Device device)
     {
         lock (_gate)
         {
             if (!_ready.TryGetValue(device, out var queue)) return null;
             var window = queue.Dequeue();
             if (queue.Count == 0) _ready.Remove(device);
-            return window.Receivers.Values.ToArray();
+            return window.Receivers.Values.Where(r => r.Current).ToArray();
         }
     }
 }

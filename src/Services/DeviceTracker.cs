@@ -244,12 +244,12 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
             var trackChanged = await CheckDeviceAsync(device);
             if (device.Track)
             {
-                if (device.IsAnchored || _batches.HasReady(device) || !device.Nodes.Values.Any(n => n.Current))
+                if (_batches.HasReady(device) || NeedsMaintenance(device))
                     MarkForLocate(device.Id);
             }
             else
             {
-                while (_batches.Take(device) != null) { }
+                while (_batches.TakeCurrent(device) != null) { }
                 globalEventDispatcher.OnDeviceChanged(device, trackChanged);
             }
         }
@@ -274,12 +274,15 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
         foreach (var device in state.Devices.Values)
         {
             if (device is { Track: true, Confidence: > 0 or null }
-                && (device.LastCalculated is null || now - device.LastCalculated.Value > device.Timeout))
+                && (device.BestScenario is { Current: false } || device.LastCalculated is null || now - device.LastCalculated.Value > device.Timeout))
             {
                 _toProcess.Mark(device.Id);
             }
         }
     }
+
+    private static bool NeedsMaintenance(Device device) => device.IsAnchored || device.BestScenario is { Current: false }
+        || !device.Nodes.Values.Any(n => n.Current);
 
     private async Task<bool> CheckDeviceAsync(Device device)
     {
@@ -348,19 +351,25 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
     /// Devices are looked up by id when dequeued; a device removed while pending is skipped.
     /// Throws <see cref="OperationCanceledException"/> when <paramref name="cancellationToken"/> is cancelled.
     /// </summary>
-    public async IAsyncEnumerable<Device> GetConsumingEnumerable([EnumeratorCancellation] CancellationToken cancellationToken)
+    public async IAsyncEnumerable<Device> GetConsumingEnumerable([EnumeratorCancellation] CancellationToken cancellationToken, Func<bool>? hasLease = null)
     {
         await foreach (var deviceId in _toLocate.ReadAllAsync(cancellationToken))
         {
             if (!state.Devices.TryGetValue(deviceId, out var device)) continue;
-            var batch = _batches.Take(device);
+            if (hasLease != null && !hasLease())
+            {
+                MarkForLocate(deviceId);
+                yield break;
+            }
+
+            var fresh = _batches.TakeCurrent(device);
             if (_batches.HasReady(device)) MarkForLocate(deviceId);
-            if (batch != null && (batch.Length < Math.Max(1, state.Config?.Filtering.MinReceivers ?? 1)
-                || batch.All(r => !r.Current))) continue;
-            // A duplicate work mark can outlive its batch. Only an idle or anchored
-            // device needs a maintenance pass without new observations.
-            if (batch == null && !device.IsAnchored && device.Nodes.Values.Any(n => n.Current)) continue;
-            device.BatchReadings = batch ?? [];
+            if (fresh == null || fresh.Length < Math.Max(1, state.Config?.Filtering.MinReceivers ?? 1))
+            {
+                if (!NeedsMaintenance(device)) continue;
+                fresh = [];
+            }
+            device.BatchReadings = fresh;
             try { yield return device; }
             finally { device.BatchReadings = null; }
         }
