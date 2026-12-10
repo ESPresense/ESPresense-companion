@@ -20,20 +20,20 @@ public class McpDeviceTools(DeviceSettingsStore store, State state)
     private static string Error(string error) => JsonSerializer.Serialize(new { ok = false, error }, Json);
 
     [McpServerTool(Name = "get_device_settings", ReadOnly = true)]
-    [Description("Get a device's stored settings: id (its alias: the id nodes publish it under, if set), originalId (the id the settings are stored under), name, rssi@1m (reference RSSI at 1 m, used to turn RSSI into distance) and the anchor position x/y/z (metres) if it is anchored. A tracked device with no stored settings returns just id and originalId.")]
+    [Description("Get a device's stored settings: id (its alias: the id nodes publish it under, if set), originalId (the id the settings are stored under), name, rssi@1m (reference RSSI at 1 m, used to turn RSSI into distance) and the anchor position x/y/z (metres) if it is anchored. A device nodes have seen but with no stored settings returns just id and originalId. tracked says whether Companion is currently tracking (locating) it.")]
     public string GetDeviceSettings(
         [Description("Device identifier or alias")] string deviceId)
     {
         var settings = store.Get(deviceId);
-        if (settings == null && !IsTracked(deviceId))
-            return Error($"Unknown device '{deviceId}': no stored settings and not currently tracked.");
+        if (settings == null && !IsKnown(deviceId))
+            return Error($"Unknown device '{deviceId}': no stored settings and not seen by any node.");
 
         return JsonSerializer.Serialize(new
         {
             ok = true,
             deviceId,
             settings = settings ?? new DeviceSettings { Id = deviceId, OriginalId = deviceId },
-            tracked = IsTracked(settings?.Id ?? deviceId)
+            tracked = state.Devices.TryGetValue(settings?.Id ?? deviceId, out var device) && device.Track
         }, Json);
     }
 
@@ -52,47 +52,53 @@ public class McpDeviceTools(DeviceSettingsStore store, State state)
         if (string.IsNullOrWhiteSpace(deviceId))
             return Error("deviceId is required.");
 
-        var existing = store.Get(deviceId);
-        if (existing == null && !IsTracked(deviceId))
-            return Error($"Unknown device '{deviceId}': no stored settings and not currently tracked.");
+        if (store.Get(deviceId) == null && !IsKnown(deviceId))
+            return Error($"Unknown device '{deviceId}': no stored settings and not seen by any node.");
 
         if (clearAnchor && (x.HasValue || y.HasValue || z.HasValue))
             return Error("clearAnchor cannot be combined with x, y or z.");
 
-        // A copy: the store hands out the object it holds, and Set clears OriginalId on what it is given.
-        var merged = new DeviceSettings
-        {
-            Id = existing?.Id,
-            Name = existing?.Name,
-            RefRssi = existing?.RefRssi,
-            X = existing?.X,
-            Y = existing?.Y,
-            Z = existing?.Z,
-        };
-        if (name != null) merged.Name = name.Length == 0 ? null : name;
-        if (alias != null) merged.Id = alias.Length == 0 ? null : alias;
-        if (rssiAt1m.HasValue) merged.RefRssi = rssiAt1m;
-        if (x.HasValue) merged.X = x;
-        if (y.HasValue) merged.Y = y;
-        if (z.HasValue) merged.Z = z;
-        if (clearAnchor) merged.X = merged.Y = merged.Z = null;
-
-        if (Validate(merged) is { } invalid)
-            return Error(invalid);
-
+        string? invalid = null;
+        DeviceSettings? merged;
         try
         {
-            await store.Set(deviceId, merged);
+            // Patch merges from the newest settings, including an earlier set whose MQTT echo has not come back yet.
+            merged = await store.Patch(deviceId, existing =>
+            {
+                var next = new DeviceSettings
+                {
+                    Id = existing?.Id,
+                    Name = existing?.Name,
+                    RefRssi = existing?.RefRssi,
+                    X = existing?.X,
+                    Y = existing?.Y,
+                    Z = existing?.Z,
+                };
+                if (name != null) next.Name = name.Length == 0 ? null : name;
+                if (alias != null) next.Id = alias.Length == 0 ? null : alias;
+                if (rssiAt1m.HasValue) next.RefRssi = rssiAt1m;
+                if (x.HasValue) next.X = x;
+                if (y.HasValue) next.Y = y;
+                if (z.HasValue) next.Z = z;
+                if (clearAnchor) next.X = next.Y = next.Z = null;
+
+                invalid = Validate(next);
+                return invalid == null ? next : null;
+            });
         }
         catch (InvalidOperationException ex)
         {
             return Error(ex.Message);
         }
 
+        if (invalid != null || merged == null)
+            return Error(invalid ?? "Nothing was published.");
+
         return JsonSerializer.Serialize(new { ok = true, deviceId, settings = merged }, Json);
     }
 
-    private bool IsTracked(string id) => state.Devices.ContainsKey(id);
+    // Every device a node has reported, tracked or not; Device.Track says whether the tracker follows it.
+    private bool IsKnown(string id) => state.Devices.ContainsKey(id);
 
     private static string? Validate(DeviceSettings settings)
     {

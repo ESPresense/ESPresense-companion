@@ -10,6 +10,12 @@ namespace ESPresense.Services
         private readonly ConcurrentDictionary<string, DeviceSettings> _storeById = new();
         private readonly ConcurrentDictionary<string, DeviceSettings> _storeByAlias = new();
 
+        // What Patch published per settings key that has not come back over MQTT yet, oldest first. The cache above
+        // only changes when the retained message comes back, so without this a second Patch before that echo would
+        // merge from the stale cache and quietly undo the first.
+        private readonly Dictionary<string, List<(string payload, DeviceSettings settings)>> _unconfirmed = new();
+        private readonly SemaphoreSlim _patchLock = new(1, 1);
+
         public virtual DeviceSettings? Get(string id)
         {
             _storeById.TryGetValue(id, out var dsId);
@@ -53,6 +59,71 @@ namespace ESPresense.Services
             await mqtt.EnqueueAsync(MqttTopics.DeviceSettings(id), MqttPayloads.DeviceSettings(ds), true);
         }
 
+        /// <summary>
+        /// Read-modify-write of one device's settings: <paramref name="change"/> gets the current settings (including
+        /// earlier patches still waiting for their MQTT echo) and returns the settings to publish via <see cref="Set"/>,
+        /// or null to publish nothing. It must return a new object, not modify the one it is given. Patches are
+        /// serialized, so each one sees the last.
+        /// </summary>
+        public virtual async Task<DeviceSettings?> Patch(string id, Func<DeviceSettings?, DeviceSettings?> change)
+        {
+            await _patchLock.WaitAsync();
+            try
+            {
+                DeviceSettings? current;
+                lock (_unconfirmed)
+                    current = _unconfirmed.TryGetValue(id, out var pending) && pending.Count > 0 ? pending[^1].settings : Get(id);
+
+                var next = change(current);
+                if (next == null) return null;
+
+                // Recorded before publishing: the echo can arrive before Set returns.
+                next.OriginalId = null;
+                var entry = (Payload(next), next);
+                lock (_unconfirmed)
+                {
+                    if (!_unconfirmed.TryGetValue(id, out var list)) _unconfirmed[id] = list = new();
+                    list.Add(entry);
+                }
+
+                try
+                {
+                    await Set(id, next);
+                }
+                catch
+                {
+                    lock (_unconfirmed)
+                        if (_unconfirmed.TryGetValue(id, out var list) && list.Remove(entry) && list.Count == 0)
+                            _unconfirmed.Remove(id);
+                    throw;
+                }
+
+                return next;
+            }
+            finally
+            {
+                _patchLock.Release();
+            }
+        }
+
+        private void Confirm(string id, DeviceSettings received)
+        {
+            lock (_unconfirmed)
+            {
+                if (!_unconfirmed.TryGetValue(id, out var list)) return;
+                var payload = Payload(received);
+                var i = list.FindIndex(p => p.payload == payload);
+                if (i >= 0) list.RemoveRange(0, i + 1); // ours came back: it and anything older are settled
+                else list.Clear(); // someone else wrote (device page, REST): theirs is the new base
+                if (list.Count == 0) _unconfirmed.Remove(id);
+            }
+        }
+
+        private static string Payload(DeviceSettings s) => MqttPayloads.DeviceSettings(new DeviceSettings
+        {
+            Id = s.Id, Name = s.Name, RefRssi = s.RefRssi, X = s.X, Y = s.Y, Z = s.Z
+        });
+
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
             mqtt.DeviceConfigReceivedAsync += async arg =>
@@ -68,6 +139,7 @@ namespace ESPresense.Services
                 _storeById.AddOrUpdate(arg.DeviceId, _ => arg.Payload, (_, _) => arg.Payload);
                 if (arg.Payload.Id != null) _storeByAlias.AddOrUpdate(arg.Payload.Id, _ => arg.Payload, (_, _) => arg.Payload);
                 ApplyToDevice(arg.DeviceId, arg.Payload);
+                Confirm(arg.DeviceId, arg.Payload);
 
                 // Nodes now report this device under its new id, so the old alias and the raw key are dead and
                 // their Home Assistant entities would linger forever.
