@@ -20,10 +20,17 @@ public class LocationBatchTests
         var batches = new LocationBatches(clock);
         var device = new Device("watch", null, TimeSpan.FromSeconds(30));
         var now = DateTime.UtcNow;
-        foreach (var (node, age) in new[] { ("old", 31), ("fresh", 29) })
+        void Add(long receivedAt, string node, DateTime lastHit)
+        {
+            clock.Millis = receivedAt;
             batches.Add(device, new DeviceToNode(device, new Node(node, NodeSourceType.Config))
-                { LastHit = now.AddSeconds(-age) }, _ => { });
-        clock.Millis = 100;
+                { LastHit = lastHit }, _ => { });
+        }
+
+        Add(0, "old", now.AddSeconds(-30));
+        Add(99, "fresh", now.AddSeconds(-29));
+        Add(29900, "next", now);
+        clock.Millis = 30000;
         batches.Flush(_ => { });
         Assert.That(batches.TakeCurrent(device)!.Select(r => r.Node.Id), Is.EqualTo(new[] { "fresh" }));
     }

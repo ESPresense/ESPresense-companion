@@ -7,6 +7,7 @@ internal sealed class LocationBatches(TimeProvider clock)
 {
     private sealed record Window(Device Device, long Start)
     {
+        public long LastArrival { get; set; } = Start;
         public Dictionary<string, DeviceToNode> Receivers { get; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
@@ -27,6 +28,7 @@ internal sealed class LocationBatches(TimeProvider clock)
                 _open[device] = window = new(device, now);
                 _deadlines.Enqueue(window);
             }
+            window.LastArrival = now;
             window.Receivers[reading.Node.Id] = reading;
         }
     }
@@ -45,7 +47,7 @@ internal sealed class LocationBatches(TimeProvider clock)
             _open.Remove(device);
             var queue = _ready.GetOrCreateValue(device);
             // During lease loss, retain at most the live tracking horizon per device.
-            while (queue.TryPeek(out var old) && clock.GetElapsedTime(old.Start, now) >= device.Timeout)
+            while (queue.TryPeek(out var old) && clock.GetElapsedTime(old.LastArrival, now) >= device.Timeout)
                 queue.Dequeue();
             queue.Enqueue(window);
             notify(device.Id);
