@@ -1,35 +1,36 @@
-# Batch incoming reports for live tracking
+# When Companion should locate a tracked device
 
-When a person walks between rooms, several receivers may report the device a few milliseconds apart. Companion should let those reports arrive, then make one location decision using the new readings together. The firmware can align transmissions to help them arrive close together. Companion can batch any firmware version using only its own MQTT receive times. [Firmware reporting schedule](https://github.com/ESPresense/ESPresense/pull/2712)
+A receiver report updates the device's receiver state and presence immediately. Companion can defer a location pass to collect observations from several receivers while a person moves between rooms. The scheduler uses Companion's monotonic MQTT receipt times and works with regular, early and older firmware reports. Each locator keeps its existing solve and input requirements. [Firmware reporting schedule](https://github.com/ESPresense/ESPresense/pull/2712)
 
-## What goes in a batch
+## One pending round per device
 
-* The first usable location report for a tracked device opens a **100 ms** window for that device. A usable report has a valid location measurement from a receiver with a configured position. Start a fixed timer on Companion's monotonic clock at MQTT ingress. Each device has its own timer. More reports can fill the window without extending it.
-* For a window opened at `t`, include reports received from `t` inclusive to `t + 100 ms` exclusive. The first eligible report at or after that deadline opens the next batch. Record receipt before queueing work so a busy solver cannot change which batch a report enters.
-* Keep the most recently received usable measurement from each receiver in the batch. Ten messages from one node count as one receiver. Regular and early reports, including reports from older firmware, follow the same rule. Grouping requires no slot ID, synchronized receiver clock, or estimate of when an advert was captured.
+The first fresh, usable distance from a receiver with a configured position opens a round. Record arrivals at ingress. Keep the latest usable reading per receiver. Repeated reports update that reading and leave the first arrival time and deadline in place. Independent devices can have overlapping rounds.
 
-## When to solve
+A round with fresh readings always schedules a location pass by its deadline. A quorum permits an earlier pass. For the first replay, use a five-second maximum from the first arrival and a one-second minimum gap between passes for the same device. A newly opened round may close immediately when the previous pass was long enough ago. The minimum gap must fit within the maximum wait. Compare maximum waits of one, two, three and five seconds. These are tuning candidates.
 
-At the deadline, freeze the readings and count the distinct receivers with usable measurements and configured locations. Compare that count with a configurable minimum for live tracking. Reaching the minimum early still leaves the full 100 ms for other receivers to contribute.
+At closure, freeze the fresh, unexpired readings and hand the same set to each enabled locator. Retain the frozen work until the locating consumer accepts it. At an exact deadline, close the old round before admitting the new arrival. Queue later arrivals for the next round, even while the previous pass runs. Preserve per-device order. The deadline bounds the scheduling decision; record any additional time waiting for the worker. If all readings expired or the locators cannot produce a fix, preserve the previous fix's timestamp and let it expire normally.
 
-* **Enough receivers:** run one location pass, giving each enabled locator the same frozen set. Each locator still applies its own input and geometry requirements. Later arrivals belong to another batch. Publish at most one position update for this batch.
-* **Too few receivers or no usable fix:** close the batch and let the previous fix keep its original timestamp. Presence can still update on each report.
+## Weighted quorum and expected arrivals
 
-Only measurements received in the batch can supply receiver ranges to the solve. Process batches in receive order so an older result cannot overwrite a newer fix.
+Use the receivers that contributed fresh inputs to the last location pass as the starting expected set. Freeze their weights for the round. Use all input receivers for this purpose, including when a nearest-node locator ultimately selects only one. Give nearer receivers more weight. For replay, normalize inverse squared distances with a positive distance floor to bound the influence of a near-zero reading. This is a scheduling weight. Each locator can apply its own geometry and weighting. A newly heard receiver is always usable by the solve and can enter the next expected set.
 
-The receiver minimum is a policy choice. Three distinct receivers is a starting point to test for a coordinate fix. A deployment using nearest-node tracking can choose one. The count is based on independent receivers that just reported, even when many more receivers have a cached distance for the device.
+Let **F** be the sum of expected receiver weights that have supplied a fresh reading in this round. Each receiver counts once. Once the minimum gap allows a pass, close immediately if F reaches the candidate quorum of **0.8**. A single nearby receiver may reach quorum. Quorum describes the expected inputs that have arrived; Companion cannot know all receivers currently within radio range.
 
-## Acceptance examples
+For each device–receiver pair, track inter-arrival time and jitter from observed reports. Condition the estimate on how long that receiver has already been silent. Replay must cover ordinary cadence, early bursts, skipped reports and cadence changes. A mean between the regular and early intervals can predict an arrival at a time when neither mode normally reports. With insufficient history, collect for up to one second before locating; a known quorum or the hard deadline can still close the round sooner. Write off a missed predicted opportunity after a jitter allowance and age persistently silent receivers out of the prediction history. Test three jitter widths as a starting allowance, with a positive floor for very regular links.
 
-The examples use a minimum of three receivers. Times are milliseconds relative to the first report for one device.
+Below quorum, estimate the value of waiting. For a candidate wait h, sum each outstanding receiver's weight times its conditional probability of arriving within h. This estimates additional fresh weight. Compare that gain with the latency cost for h. Stop when none of the candidate waits up to the deadline justify their cost. Include both a short look-ahead (for example 50 ms) and the next predicted burst. With periodic traffic, a quiet next 50 ms can precede a valuable burst 200 ms away. The short look-ahead alone does not establish that stopping is optimal. Calibrate the cost against observed room transitions.
 
-| Reports received by Companion | Expected result |
+Run the decision on arrivals and on a monotonic timer. Arm the timer for the next relevant decision time, including minimum-gap expiry, a predicted opportunity or the deadline. Silence must never strand a pending round.
+
+## Acceptance and replay
+
+| Condition | Expected scheduling decision |
 | --- | --- |
-| A at 0, B at 24, C at 65, D at 99 | Close at 100 and run one pass with all four. |
-| A at 0, A at 45, B at 75. C's last reading was in a previous batch. | Two receivers qualify. Keep A's later reading within this batch, skip the solve and let the previous fix age. |
-| A at 0, B at 20, C at 99, D at exactly 100. The worker wakes at 140. | A, B and C form the first batch. D opens a new batch with a deadline of 200. |
-| Early reports from A and B arrive at 0 and 8. A delayed regular report from C arrives at 18. | All three count toward one pass. Companion knows when each message arrived. The underlying BLE observations can be farther apart. |
-| A sends early at 0 and its regular report arrives at 80. B and C arrive at 30 and 60. Three more deliveries from A, B and C arrive at 400, 410 and 430. | The first pass uses A's regular report with B and C. The later burst independently qualifies for a second pass, even if its messages repeat the first burst. Today's payload has no observation ID to distinguish a replay from a new measurement with the same value. |
-| Reports for a watch and a phone arrive interleaved. The watch's first report arrives at 0 and the phone's at 70. | The watch closes at 100 and the phone at 170. Each uses only its own receiver readings. |
+| Two nearby receivers with weights 0.55 and 0.30 have arrived; the minimum gap has elapsed. | Locate immediately with both. |
+| A receiver with weight 0.2 arrives; the other 0.8 is likely to arrive in a burst 200 ms later. | Consider waiting for the burst even if nothing is due in the next 50 ms. |
+| Only one receiver reports, repeatedly, while the expected peers remain silent. | Keep its latest distance. Locate by the original deadline with one input if still fresh. |
+| A previously unknown receiver reports during a doorway crossing. | Include its fresh reading in the pending solve even though it had no predicted weight. |
+| A round reaches quorum while the minimum gap is active; no further packets arrive. | The timer releases the pass when the gap expires. |
+| A receiver reports exactly at the deadline while the worker is busy. | Freeze the earlier round, retain the new report for the next one, and process them in order. |
 
-The 100 ms bounds the spread of **arrival times**. MQTT delay and RSSI smoothing can still bring older measurements into a batch. Receivers arriving several hundred milliseconds later can form a second batch or fall short of its minimum. Replay a doorway walk and a stationary dwell with timestamped MQTT deliveries. Record how many batches meet thresholds of one, two and three, how many yield a usable fix, and how often a later burst produces another fix. Measure the delay from the doorway crossing to the first new-room fix. Use those results to choose the default receiver minimum.
+Replay moving and stationary captures with identical ingress timestamps for every policy. Compare weighted stopping with fixed one-, two-, three- and five-second waits. Record doorway-to-new-room delay, wrong-room transitions, time without a valid fix, calls per device per minute and decision-to-worker delay. Check cold start, single-receiver coverage, a silent near receiver and a transition into a new receiver's coverage separately. Choose production defaults from the accuracy and delay tradeoff.
