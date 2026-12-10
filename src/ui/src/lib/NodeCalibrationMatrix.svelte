@@ -13,7 +13,7 @@
 		ErrorPercent = 0,
 		ErrorMeters = 1,
 		Absorption = 2,
-		RxRssiAdj = 3,
+		RxOffset = 3,
 		TxRssiRef = 4,
 		VarianceMeters = 5
 	}
@@ -37,8 +37,9 @@
 				case DataPoint.Absorption:
 					num = n1?.absorption;
 					break;
-				case DataPoint.RxRssiAdj:
-					num = n1?.rx_adj_rssi;
+				case DataPoint.RxOffset:
+					// rx_adj_rssi is subtracted (rssi = raw - rx_adj_rssi); show firmware v5's receiver offset, which is added.
+					num = n1?.rx_adj_rssi != null ? -n1.rx_adj_rssi + 0 : n1?.rx_adj_rssi;
 					break;
 				case DataPoint.TxRssiRef:
 					num = n1?.tx_ref_rssi;
@@ -129,7 +130,7 @@
 	async function resetCalibration() {
 		const confirmed = await showConfirm({
 			title: 'Reset Calibration',
-			body: 'Are you sure you want to reset the calibration? This will reset rx_adj_rssi, tx_ref_rssi, and absorption for all nodes. This action cannot be undone.'
+			body: 'Are you sure you want to reset the calibration? This will reset the receiver offset, tx_ref_rssi, and absorption for all nodes. This action cannot be undone.'
 		});
 
 		if (!confirmed) return;
@@ -250,7 +251,7 @@
 								<button class="btn {data_point === 0 ? 'preset-filled-primary-500' : 'preset-ghost-surface-500'}" onclick={() => (data_point = 0)}>Error %</button>
 								<button class="btn {data_point === 1 ? 'preset-filled-primary-500' : 'preset-ghost-surface-500'}" onclick={() => (data_point = 1)}>Error (m)</button>
 								<button class="btn {data_point === 2 ? 'preset-filled-primary-500' : 'preset-ghost-surface-500'}" onclick={() => (data_point = 2)}>Absorption</button>
-								<button class="btn {data_point === 3 ? 'preset-filled-primary-500' : 'preset-ghost-surface-500'}" onclick={() => (data_point = 3)}>Rx Rssi Adj</button>
+								<button class="btn {data_point === 3 ? 'preset-filled-primary-500' : 'preset-ghost-surface-500'}" onclick={() => (data_point = 3)}>Receiver offset</button>
 								<button class="btn {data_point === 4 ? 'preset-filled-primary-500' : 'preset-ghost-surface-500'}" onclick={() => (data_point = 4)}>Tx Rssi Ref</button>
 								<button class="btn {data_point === 5 ? 'preset-filled-primary-500' : 'preset-ghost-surface-500'}" onclick={() => (data_point = 5)}>Variance (m)</button>
 							</div>

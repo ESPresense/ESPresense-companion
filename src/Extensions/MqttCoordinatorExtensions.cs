@@ -56,7 +56,7 @@ namespace ESPresense.Services
         /// <remarks>
         /// Converts the provided nullable integer to its string representation before updating the setting.
         /// Zero is sent as "0": it is a valid value, and an empty payload would instead reset the node to
-        /// its default (+20 for rx_adj_rssi on ESP32-S3). Use NodeSettingsStore.ResetCalibration to reset.
+        /// its default (+20 for rx_adj_rssi on ESP32-S3 before firmware v5). Use NodeSettingsStore.ResetCalibration to reset.
         /// </remarks>
         /// <param name="logger">Logs the change; the caller's, so the entry carries its category.</param>
         /// <param name="id">The identifier for the setting.</param>

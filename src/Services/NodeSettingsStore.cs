@@ -38,8 +38,8 @@ namespace ESPresense.Services
         /// </remarks>
         /// <summary>
         /// Resets a node's calibration (absorption, rx_adj_rssi, tx_ref_rssi) to the node's own defaults by
-        /// sending each an empty payload. A literal 0 is a value, not a reset: on ESP32-S3 the
-        /// rx_adj_rssi default is +20.
+        /// sending each an empty payload. A literal 0 is a value, not a reset: before firmware v5 the
+        /// ESP32-S3 rx_adj_rssi default is +20 (v5's rx_offset_rssi defaults to 0 on every chip).
         /// </summary>
         public async Task ResetCalibration(string id)
         {
