@@ -198,7 +198,7 @@ test.describe('Calibration Matrix Anchored Devices', () => {
 						mapDistance: 4.5,
 						diff: 0.5,
 						percent: 0.111,
-						rx_adj_rssi: -10,
+						rx_offset_rssi: -10,
 						absorption: 0.1
 					}
 				},
@@ -210,7 +210,7 @@ test.describe('Calibration Matrix Anchored Devices', () => {
 						mapDistance: 4.0,
 						diff: 0.1,
 						percent: 0.025,
-						rx_adj_rssi: -10,
+						rx_offset_rssi: -10,
 						absorption: 0.1
 					}
 				},
@@ -285,7 +285,7 @@ test.describe('Calibration Matrix Anchored Devices', () => {
 						mapDistance: 2.8,
 						diff: 0.2,
 						percent: 0.071,
-						rx_adj_rssi: -5
+						rx_offset_rssi: -5
 					},
 					'Regular Receiver': {
 						distance: 5.0,

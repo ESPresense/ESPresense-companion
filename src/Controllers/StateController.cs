@@ -279,7 +279,7 @@ public class StateController : ControllerBase
     }
 
     /// <summary>
-    /// Resets every node's TxRefRssi, RxAdjRssi and Absorption to the node's own defaults.
+    /// Resets every node's TxRefRssi, RxOffsetRssi and Absorption to the node's own defaults.
     /// </summary>
     /// <remarks>
     /// Returns HTTP 200 on success; logs the error and returns HTTP 500 if a reset fails.

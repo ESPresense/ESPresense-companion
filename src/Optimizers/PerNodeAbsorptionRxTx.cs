@@ -6,8 +6,8 @@ using ESPresense.Extensions;
 namespace ESPresense.Optimizers;
 
 /// <summary>
-/// Joint fit of rxAdj + absorption per receiver and txRef per transmitter, by least squares on the
-/// RSSI residual <c>measured(rxAdj) - (txRef - 10*absorption*log10(d))</c>.
+/// Joint fit of rxOffset + absorption per receiver and txRef per transmitter, by least squares on the
+/// RSSI residual <c>measured(rxOffset) - (txRef - 10*absorption*log10(d))</c>.
 ///
 /// Two things keep it honest on real radio:
 ///
@@ -19,14 +19,14 @@ namespace ESPresense.Optimizers;
 /// Holding txRef near a reference. With only node-to-node data, "every transmitter is k dB hot" and "every
 /// receiver is k dB hot" produce identical RSSI, so the data alone cannot place the calibration;
 /// but devices are ranged with their own rssi@1m, which the optimizer never touches, so the choice
-/// matters to them: rxAdj must be right in absolute terms. The reference is what the
+/// matters to them: rxOffset must be right in absolute terms. The reference is what the
 /// transmitter already advertises (its configured txRef, else the rssi@1m on the measurement), and
 /// txRef only moves off it when the evidence outweighs the prior.
 ///
 /// Anchored devices are not given a txRef at all: they are ranged with their own rssi@1m, so the fit
 /// holds them there (<see cref="Measure.HeldTxRef"/>). That removes the gauge freedom outright, so
 /// with anchors in the data the txRef prior gives up the common shift and only keeps the nodes'
-/// txRefs from straying apart: rxAdj is placed by the anchors, not by where the incumbent sat.
+/// txRefs from straying apart: rxOffset is placed by the anchors, not by where the incumbent sat.
 /// </summary>
 public class PerNodeAbsorptionRxTx : IOptimizer
 {
@@ -80,7 +80,7 @@ public class PerNodeAbsorptionRxTx : IOptimizer
         // Only nodes have a txRef to fit; an anchored device's is held at its rssi@1m.
         var txIds = measures.Where(t => t.m.HeldTxRef == null).Select(t => t.m.Tx.Id).Distinct().ToList();
 
-        // Layout: [rxAdj, absorption] per receiver, then txRef per transmitter.
+        // Layout: [rxOffset, absorption] per receiver, then txRef per transmitter.
         var rxIndex = rxIds.Select((id, i) => (id, i)).ToDictionary(t => t.id, t => 2 * t.i);
         var txIndex = txIds.Select((id, i) => (id, i)).ToDictionary(t => t.id, t => 2 * rxIds.Count + t.i);
         int totalParams = 2 * rxIds.Count + txIds.Count;
@@ -115,10 +115,10 @@ public class PerNodeAbsorptionRxTx : IOptimizer
         double Residual(Vector<double> x, int i)
         {
             var (m, logD) = measures[i];
-            double rxAdj = x[rxIndex[m.Rx.Id]];
+            double rxOffset = x[rxIndex[m.Rx.Id]];
             double absorption = x[rxIndex[m.Rx.Id] + 1];
             double txRef = m.HeldTxRef ?? x[txIndex[m.Tx.Id]];
-            return m.GetAdjustedRssi(rxAdj) - (txRef - 10 * absorption * logD);
+            return m.GetAdjustedRssi(rxOffset) - (txRef - 10 * absorption * logD);
         }
 
         static double Huber(double e) => Math.Abs(e) <= HuberDb ? 0.5 * e * e : HuberDb * (Math.Abs(e) - 0.5 * HuberDb);
@@ -147,9 +147,9 @@ public class PerNodeAbsorptionRxTx : IOptimizer
                 var (m, logD) = measures[i];
                 double g = weights[i] * HuberPrime(Residual(x, i)) / measures.Count;
                 int r = rxIndex[m.Rx.Id];
-                // d(residual)/d(rxAdj) is -1 when the measurement carries the rxAdj it was taken with
-                // (GetAdjustedRssi re-bases it), and 0 when it does not and rxAdj cannot be fitted.
-                if (m.RssiRxAdj != null) grad[r] -= g;
+                // d(residual)/d(rxOffset) is +1 when the measurement carries the rxOffset it was taken with
+                // (GetAdjustedRssi re-bases it), and 0 when it does not and rxOffset cannot be fitted.
+                if (m.RssiRxOffset != null) grad[r] += g;
                 grad[r + 1] += g * 10 * logD;
                 if (m.HeldTxRef == null) grad[txIndex[m.Tx.Id]] -= g;
             }
@@ -169,9 +169,9 @@ public class PerNodeAbsorptionRxTx : IOptimizer
         {
             int r = rxIndex[id];
             existingSettings.TryGetValue(id, out var ns);
-            lower[r] = optimization.RxAdjRssiMin; upper[r] = optimization.RxAdjRssiMax;
+            lower[r] = optimization.RxOffsetRssiMin; upper[r] = optimization.RxOffsetRssiMax;
             lower[r + 1] = optimization.AbsorptionMin; upper[r + 1] = optimization.AbsorptionMax;
-            initial[r] = Math.Clamp(ns?.Calibration?.RxAdjRssi ?? 0, lower[r], upper[r]);
+            initial[r] = Math.Clamp(ns?.Calibration?.RxOffsetRssi ?? 0, lower[r], upper[r]);
             initial[r + 1] = Math.Clamp(ns?.Calibration?.Absorption ?? midAbsorption, lower[r + 1], upper[r + 1]);
         }
         foreach (var id in txIds)
@@ -197,7 +197,7 @@ public class PerNodeAbsorptionRxTx : IOptimizer
             foreach (var id in rxIds)
             {
                 var n = or.Nodes.GetOrAdd(id);
-                n.RxAdjRssi = x[rxIndex[id]];
+                n.RxOffsetRssi = x[rxIndex[id]];
                 n.Absorption = x[rxIndex[id] + 1];
                 n.Error = rms.Get(id);
             }

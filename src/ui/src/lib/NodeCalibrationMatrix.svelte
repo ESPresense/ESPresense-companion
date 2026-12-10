@@ -38,8 +38,7 @@
 					num = n1?.absorption;
 					break;
 				case DataPoint.RxOffset:
-					// rx_adj_rssi is subtracted (rssi = raw - rx_adj_rssi); show firmware v5's receiver offset, which is added.
-					num = n1?.rx_adj_rssi != null ? -n1.rx_adj_rssi + 0 : n1?.rx_adj_rssi;
+					num = n1?.rx_offset_rssi;
 					break;
 				case DataPoint.TxRssiRef:
 					num = n1?.tx_ref_rssi;

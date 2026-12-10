@@ -110,6 +110,10 @@ public class ConfigLoader : BackgroundService
             if (string.IsNullOrWhiteSpace(text))
                 throw new InvalidDataException("config.yaml is empty (delete it to regenerate from the example)");
             config = FixIds(_deserializer.Deserialize<Config>(text));
+            var deprecatedLimits = config.Optimization.MigrateDeprecatedLimits();
+            if (deprecatedLimits.Count > 0)
+                _logger.LogWarning("optimization.limits {Deprecated} are deprecated: use rx_offset_rssi_min and rx_offset_rssi_max, the receiver offset added to each reading (old values are negated, min and max swapped)",
+                    string.Join(", ", deprecatedLimits));
             // Assign/normalize room colors with adjacency-aware algorithm
             Utils.ColorAssigner.AssignRoomColors(config);
         }

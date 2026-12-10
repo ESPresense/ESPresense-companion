@@ -14,17 +14,20 @@ namespace ESPresense.Models
         [JsonPropertyName("rssi")]
         public double Rssi { get; set; }
 
-        // Firmware before v5.0.0 reports rxAdj (subtracted from the raw reading); v5 reports rawRssi
-        // instead. Either way rxAdj = raw - rssi, so it is derived from rawRssi when not reported,
-        // and code that un-applies a node's adjustment (rssi + rxAdj - candidate) works for both.
-        private double? _rxAdj;
-
-        [JsonPropertyName("rxAdj")]
-        public double? RssiRxAdj
+        /// <summary>
+        /// The node's receiver offset when it took this reading (added: rssi = raw + offset). v5 reports rawRssi,
+        /// so the offset is rssi - rawRssi; older firmware reports its subtracted value instead (<see cref="FirmwareV4"/>).
+        /// Code that un-applies a node's offset (rssi - offset + candidate) works for both.
+        /// </summary>
+        [JsonIgnore]
+        public double? RssiRxOffset
         {
-            get => _rxAdj ?? (RawRssi is { } raw ? raw - Rssi : null);
-            set => _rxAdj = value;
+            get => FirmwareV4.ToOffset(V4ReceiverOffset) ?? (RawRssi is { } raw ? Rssi - raw : null);
+            set => V4ReceiverOffset = FirmwareV4.ToOffset(value);
         }
+
+        [JsonPropertyName(FirmwareV4.ReceiverOffsetReportField)]
+        public double? V4ReceiverOffset { get; set; }
 
         /// <summary>The node's smoothed RSSI before its receiver offset (v5 firmware).</summary>
         [JsonPropertyName("rawRssi")]

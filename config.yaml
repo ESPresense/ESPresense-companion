@@ -47,8 +47,8 @@ optimization:
   limits:
     absorption_min: 2.5
     absorption_max: 3.5
-    rx_adj_rssi_min: -5
-    rx_adj_rssi_max: 25
+    rx_offset_rssi_min: -25 # Receiver offset, added to every reading (dB)
+    rx_offset_rssi_max: 5
     tx_ref_rssi_min: -80
     tx_ref_rssi_max: -40
   weights:

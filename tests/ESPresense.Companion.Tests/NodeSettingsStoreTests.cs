@@ -232,17 +232,20 @@ public class NodeSettingsStoreTests
     private static IEnumerable<PropertyInfo> NullableSettings(Type sectionType) =>
         sectionType.GetProperties().Where(p => p.CanWrite && (Nullable.GetUnderlyingType(p.PropertyType) is not null || p.PropertyType == typeof(string)));
 
+    /// <summary>Firmware before v5's subtracted receiver offset topic, pinned literally: it is wire format.</summary>
+    private const string V4Topic = "rx_adj_rssi";
+
     [Test]
-    public async Task Set_RxAdjRssiZero_SendsLiteralZero()
+    public async Task Set_RxOffsetRssiZero_SendsLiteralZero()
     {
-        // An empty payload resets the node to its default, which is +20 on ESP32-S3, so 0 must stay "0".
-        Receive("node-1", "rx_adj_rssi", "5");
+        // An empty payload resets the node to its default, which before v5 was not 0 on ESP32-S3, so 0 must stay "0".
+        Receive("node-1", V4Topic, "5");
 
         var settings = _store.Get("node-1");
-        settings.Calibration.RxAdjRssi = 0;
+        settings.Calibration.RxOffsetRssi = 0;
         await _store.Set("node-1", settings);
 
-        _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/node-1/rx_adj_rssi/set", "0", false), Times.Once);
+        _mqtt.Verify(x => x.EnqueueAsync($"espresense/rooms/node-1/{V4Topic}/set", "0", false), Times.Once);
     }
 
     [Test]
@@ -260,13 +263,13 @@ public class NodeSettingsStoreTests
     [Test]
     public async Task ResetCalibration_SendsEmptyPayloads()
     {
-        Receive("node-1", "rx_adj_rssi", "20");
+        Receive("node-1", V4Topic, "20");
         Receive("node-1", "tx_ref_rssi", "-61");
         Receive("node-1", "absorption", "3.1");
 
         await _store.ResetCalibration("node-1");
 
-        _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/node-1/rx_adj_rssi/set", "", false), Times.Once);
+        _mqtt.Verify(x => x.EnqueueAsync($"espresense/rooms/node-1/{V4Topic}/set", "", false), Times.Once);
         _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/node-1/tx_ref_rssi/set", "", false), Times.Once);
         _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/node-1/absorption/set", "", false), Times.Once);
     }
@@ -275,45 +278,56 @@ public class NodeSettingsStoreTests
     public async Task Set_ThenGet_CachesZeroCalibrationAsZero()
     {
         // 0 is published as "0" and echoes back as 0, so the cache keeps 0 rather than null.
-        Receive("node-1", "rx_adj_rssi", "5");
+        Receive("node-1", V4Topic, "5");
         var settings = _store.Get("node-1");
-        settings.Calibration.RxAdjRssi = 0;
+        settings.Calibration.RxOffsetRssi = 0;
         await _store.Set("node-1", settings);
 
-        Assert.That(_store.Get("node-1").Calibration.RxAdjRssi, Is.EqualTo(0));
+        Assert.That(_store.Get("node-1").Calibration.RxOffsetRssi, Is.EqualTo(0));
     }
 
     [Test]
-    public void Inbound_RxOffsetRssi_IsStoredInTheSubtractedConvention()
+    public void Inbound_RxOffsetRssi_IsStoredAsIs()
     {
-        // v5 nodes publish rx_offset_rssi (added); RxAdjRssi keeps the subtracted convention.
+        // v5 nodes publish rx_offset_rssi, added to each reading, which is what RxOffsetRssi holds.
         Receive("node-1", "rx_offset_rssi", "1");
 
         var calibration = _store.Get("node-1").Calibration;
         Assert.That(calibration.UsesRxOffset, Is.True);
-        Assert.That(calibration.RxAdjRssi, Is.EqualTo(-1));
+        Assert.That(calibration.RxOffsetRssi, Is.EqualTo(1));
     }
 
     [Test]
-    public void Inbound_ClearedRxAdjRssi_DoesNotWipeAV5NodesOffset()
+    public void Inbound_V4Topic_IsNegatedIntoTheOffset()
     {
-        // A v5 node clears its retained rx_adj_rssi with an empty message after publishing rx_offset_rssi.
-        Receive("node-1", "rx_offset_rssi", "1");
-        Receive("node-1", "rx_adj_rssi", "");
+        // Pre-v5 firmware subtracts its value (rssi = raw - value): 5 there is an offset of -5.
+        Receive("node-1", V4Topic, "5");
 
-        Assert.That(_store.Get("node-1").Calibration.RxAdjRssi, Is.EqualTo(-1));
+        var calibration = _store.Get("node-1").Calibration;
+        Assert.That(calibration.UsesRxOffset, Is.False);
+        Assert.That(calibration.RxOffsetRssi, Is.EqualTo(-5));
     }
 
     [Test]
-    public async Task Set_RxAdjRssi_OnAV5Node_WritesRxOffsetRssiNegated()
+    public void Inbound_ClearedV4Topic_DoesNotWipeAV5NodesOffset()
+    {
+        // A v5 node clears its retained pre-v5 topic with an empty message after publishing rx_offset_rssi.
+        Receive("node-1", "rx_offset_rssi", "1");
+        Receive("node-1", V4Topic, "");
+
+        Assert.That(_store.Get("node-1").Calibration.RxOffsetRssi, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task Set_RxOffsetRssi_OnAV5Node_WritesRxOffsetRssiOnly()
     {
         Receive("node-1", "rx_offset_rssi", "1");
         var settings = _store.Get("node-1");
-        settings.Calibration.RxAdjRssi = 3;  // subtracted 3 = added -3
+        settings.Calibration.RxOffsetRssi = 3;
         await _store.Set("node-1", settings);
 
-        _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/node-1/rx_offset_rssi/set", "-3", false), Times.Once);
-        _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/node-1/rx_adj_rssi/set", It.IsAny<string?>(), It.IsAny<bool>()), Times.Never);
+        _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/node-1/rx_offset_rssi/set", "3", false), Times.Once);
+        _mqtt.Verify(x => x.EnqueueAsync($"espresense/rooms/node-1/{V4Topic}/set", It.IsAny<string?>(), It.IsAny<bool>()), Times.Never);
     }
 
     [Test]
@@ -324,78 +338,78 @@ public class NodeSettingsStoreTests
         await _store.ResetCalibration("node-1");
 
         _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/node-1/rx_offset_rssi/set", "", false), Times.Once);
-        _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/node-1/rx_adj_rssi/set", It.IsAny<string?>(), It.IsAny<bool>()), Times.Never);
+        _mqtt.Verify(x => x.EnqueueAsync($"espresense/rooms/node-1/{V4Topic}/set", It.IsAny<string?>(), It.IsAny<bool>()), Times.Never);
     }
 
     [Test]
-    public async Task Set_RxAdjRssi_OnTheWildcard_WritesBothConventions()
+    public async Task Set_RxOffsetRssi_OnTheWildcard_WritesBothConventions()
     {
-        // "*" reaches a fleet that can mix firmware: older nodes read rx_adj_rssi, v5 nodes rx_offset_rssi.
+        // "*" reaches a fleet that can mix firmware: older nodes read the subtracted V4Topic, v5 nodes rx_offset_rssi.
         var settings = _store.Get("*");
-        settings.Calibration.RxAdjRssi = 3;
+        settings.Calibration.RxOffsetRssi = 3;
         await _store.Set("*", settings);
 
-        _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/*/rx_adj_rssi/set", "3", true), Times.Once);
-        _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/*/rx_offset_rssi/set", "-3", true), Times.Once);
+        _mqtt.Verify(x => x.EnqueueAsync($"espresense/rooms/*/{V4Topic}/set", "-3", true), Times.Once);
+        _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/*/rx_offset_rssi/set", "3", true), Times.Once);
     }
 
     [Test]
-    public async Task Set_RxAdjRssiZero_OnTheWildcard_WritesZeroToBoth()
+    public async Task Set_RxOffsetRssiZero_OnTheWildcard_WritesZeroToBoth()
     {
-        Receive("*", "rx_adj_rssi", "5");
+        Receive("*", V4Topic, "5");
         var settings = _store.Get("*");
-        settings.Calibration.RxAdjRssi = 0;
+        settings.Calibration.RxOffsetRssi = 0;
         await _store.Set("*", settings);
 
-        _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/*/rx_adj_rssi/set", "0", true), Times.Once);
+        _mqtt.Verify(x => x.EnqueueAsync($"espresense/rooms/*/{V4Topic}/set", "0", true), Times.Once);
         _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/*/rx_offset_rssi/set", "0", true), Times.Once);
     }
 
     [Test]
     public async Task ResetCalibration_OnTheWildcard_ResetsBothConventions()
     {
-        Receive("*", "rx_adj_rssi", "5");
+        Receive("*", V4Topic, "5");
 
         await _store.ResetCalibration("*");
 
-        _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/*/rx_adj_rssi/set", "", true), Times.Once);
+        _mqtt.Verify(x => x.EnqueueAsync($"espresense/rooms/*/{V4Topic}/set", "", true), Times.Once);
         _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/*/rx_offset_rssi/set", "", true), Times.Once);
     }
 
     [Test]
-    public async Task Set_RxAdjRssi_InAMixedFleet_RoutesEachNodeToItsOwnConvention()
+    public async Task Set_RxOffsetRssi_InAMixedFleet_RoutesEachNodeToItsOwnConvention()
     {
-        Receive("old-node", "rx_adj_rssi", "2");
+        Receive("old-node", V4Topic, "2");
         Receive("v5-node", "rx_offset_rssi", "-2");
 
         var oldSettings = _store.Get("old-node");
-        oldSettings.Calibration.RxAdjRssi = 4;
+        oldSettings.Calibration.RxOffsetRssi = 4;
         await _store.Set("old-node", oldSettings);
         var v5Settings = _store.Get("v5-node");
-        v5Settings.Calibration.RxAdjRssi = 4;
+        v5Settings.Calibration.RxOffsetRssi = 4;
         await _store.Set("v5-node", v5Settings);
 
-        _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/old-node/rx_adj_rssi/set", "4", false), Times.Once);
+        _mqtt.Verify(x => x.EnqueueAsync($"espresense/rooms/old-node/{V4Topic}/set", "-4", false), Times.Once);
         _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/old-node/rx_offset_rssi/set", It.IsAny<string?>(), It.IsAny<bool>()), Times.Never);
-        _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/v5-node/rx_offset_rssi/set", "-4", false), Times.Once);
-        _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/v5-node/rx_adj_rssi/set", It.IsAny<string?>(), It.IsAny<bool>()), Times.Never);
+        _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/v5-node/rx_offset_rssi/set", "4", false), Times.Once);
+        _mqtt.Verify(x => x.EnqueueAsync($"espresense/rooms/v5-node/{V4Topic}/set", It.IsAny<string?>(), It.IsAny<bool>()), Times.Never);
     }
 
     [Test]
-    public async Task Inbound_RxAdjRssiValue_AfterRxOffset_MeansTheNodeWasDowngraded()
+    public async Task Inbound_V4TopicValue_AfterRxOffset_MeansTheNodeWasDowngraded()
     {
-        // A node downgraded from v5 publishes rx_adj_rssi again: it's back on the older convention.
+        // A node downgraded from v5 publishes the pre-v5 topic again: it's back on the older convention.
         Receive("node-1", "rx_offset_rssi", "1");
-        Receive("node-1", "rx_adj_rssi", "4");
+        Receive("node-1", V4Topic, "4");
 
         var calibration = _store.Get("node-1").Calibration;
         Assert.That(calibration.UsesRxOffset, Is.False);
-        Assert.That(calibration.RxAdjRssi, Is.EqualTo(4));
+        Assert.That(calibration.RxOffsetRssi, Is.EqualTo(-4));
 
         var settings = _store.Get("node-1");
-        settings.Calibration.RxAdjRssi = 6;
+        settings.Calibration.RxOffsetRssi = 6;
         await _store.Set("node-1", settings);
-        _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/node-1/rx_adj_rssi/set", "6", false), Times.Once);
+        _mqtt.Verify(x => x.EnqueueAsync($"espresense/rooms/node-1/{V4Topic}/set", "-6", false), Times.Once);
         _mqtt.Verify(x => x.EnqueueAsync("espresense/rooms/node-1/rx_offset_rssi/set", It.IsAny<string?>(), It.IsAny<bool>()), Times.Never);
     }
 }
