@@ -99,8 +99,8 @@ public class OptimizationRunnerTests
     }
 
     /// <summary>
-    /// Proposes the exact absorption plus a txRef/rxAdj shift that cancels node-to-node: every
-    /// transmitter 10 dB louder, the receiver 10 dB deafer. Fits the snapshot perfectly, and would
+    /// Proposes the exact absorption plus a txRef/rxOffset shift that cancels node-to-node: every
+    /// transmitter 10 dB louder, the receiver's offset 10 dB higher to match. Fits the snapshot perfectly, and would
     /// make every device (ranged with its own rssi@1m) read 10 dB too far.
     /// </summary>
     private sealed class GaugeShiftedOptimizer : IOptimizer
@@ -110,7 +110,7 @@ public class OptimizationRunnerTests
         public OptimizationResults Optimize(OptimizationSnapshot os, Dictionary<string, NodeSettings> existingSettings)
         {
             var results = new OptimizationResults();
-            results.Nodes["rx"] = new ProposedValues { Absorption = 3.0, RxAdjRssi = -10 };
+            results.Nodes["rx"] = new ProposedValues { Absorption = 3.0, RxOffsetRssi = 10 };
             foreach (var tx in os.Measures.Select(m => m.Tx.Id).Distinct())
                 results.Nodes[tx] = new ProposedValues { TxRefRssi = -49 };
             return results;
@@ -130,16 +130,16 @@ public class OptimizationRunnerTests
     public async Task RunCycle_RejectedProposal_LogsEachNodesValuesAtInformation()
     {
         var snapshot = SnapshotWith(5);
-        foreach (var m in snapshot.Measures) m.RssiRxAdj = 0;
+        foreach (var m in snapshot.Measures) m.RssiRxOffset = 0;
         var incumbent = _nss.Get("rx");
-        incumbent.Calibration.RxAdjRssi = 2;
+        incumbent.Calibration.RxOffsetRssi = 2;
         await _nss.Set("rx", incumbent);
 
         await RunCycle(snapshot, new ConfigOptimization { Enabled = true, MinSamples = 5 }, new GaugeShiftedOptimizer());
 
         var info = _log.Collector.GetSnapshot().Where(e => e.Level == LogLevel.Information).Select(e => e.Message).ToList();
         Assert.That(info, Has.Some.Contains("rejected: better node-to-node"), "sanity: the device-frame gate should have rejected it");
-        Assert.That(info, Has.One.Matches<string>(m => m.StartsWith("Rejected GaugeShifted rx ") && m.Contains("absorption=3.00 (was unset, scored as 2.70)") && m.Contains("rx_offset=10 (was -2)")),
+        Assert.That(info, Has.One.Matches<string>(m => m.StartsWith("Rejected GaugeShifted rx ") && m.Contains("absorption=3.00 (was unset, scored as 2.70)") && m.Contains("rx_offset=10 (was 2)")),
             "the rejected proposal's receiver values should be logged beside the incumbent's");
         Assert.That(info.Count(m => m.StartsWith("Rejected GaugeShifted tx") && m.Contains("tx_ref=-49 (was unset, scored as -59)")), Is.EqualTo(5),
             "one line per transmitter in the proposal");
@@ -161,33 +161,33 @@ public class OptimizationRunnerTests
     public async Task RunCycle_RejectedProposal_LogsTheIncumbentItWasScoredAgainst()
     {
         var snapshot = SnapshotWith(5);
-        foreach (var m in snapshot.Measures) m.RssiRxAdj = 0;
+        foreach (var m in snapshot.Measures) m.RssiRxOffset = 0;
         var incumbent = _nss.Get("rx");
-        incumbent.Calibration.RxAdjRssi = 2;
+        incumbent.Calibration.RxOffsetRssi = 2;
         await _nss.Set("rx", incumbent);
 
         var echo = new DuringFitOptimizer(() =>
         {
             var changed = _nss.Get("rx");
-            changed.Calibration.RxAdjRssi = 7;
+            changed.Calibration.RxOffsetRssi = 7;
             _nss.Set("rx", changed).GetAwaiter().GetResult();
         });
         await RunCycle(snapshot, new ConfigOptimization { Enabled = true, MinSamples = 5 }, echo);
 
-        Assert.That(_nss.Get("rx").Calibration.RxAdjRssi, Is.EqualTo(7), "sanity: the store changed while the cycle ran");
+        Assert.That(_nss.Get("rx").Calibration.RxOffsetRssi, Is.EqualTo(7), "sanity: the store changed while the cycle ran");
         var info = _log.Collector.GetSnapshot().Where(e => e.Level == LogLevel.Information).Select(e => e.Message).ToList();
-        Assert.That(info, Has.One.Matches<string>(m => m.StartsWith("Rejected GaugeShifted rx ") && m.Contains("rx_offset=10 (was -2)")),
+        Assert.That(info, Has.One.Matches<string>(m => m.StartsWith("Rejected GaugeShifted rx ") && m.Contains("rx_offset=10 (was 2)")),
             "the log should show the frozen incumbent the proposal was scored against, not the store after the cycle");
     }
 
     [Test]
     public void DescribeProposal_LeavesOutValuesNotProposed()
     {
-        var current = new CalibrationSettings { Absorption = 2.95, RxAdjRssi = -4, TxRefRssi = -59 };
+        var current = new CalibrationSettings { Absorption = 2.95, RxOffsetRssi = -4, TxRefRssi = -59 };
 
         Assert.That(OptimizationRunner.DescribeProposal(new OptimizerNodeProposal(3.1, 3, -61, 4.2), current),
-            Is.EqualTo("absorption=3.10 (was 2.95), rx_offset=-3 (was 4), tx_ref=-61 (was -59), error=4.20"));
-        Assert.That(OptimizationRunner.DescribeProposal(new OptimizerNodeProposal(null, 1, null, null), current), Is.EqualTo("rx_offset=-1 (was 4)"));
+            Is.EqualTo("absorption=3.10 (was 2.95), rx_offset=3 (was -4), tx_ref=-61 (was -59), error=4.20"));
+        Assert.That(OptimizationRunner.DescribeProposal(new OptimizerNodeProposal(null, 1, null, null), current), Is.EqualTo("rx_offset=1 (was -4)"));
         Assert.That(OptimizationRunner.DescribeProposal(new OptimizerNodeProposal(null, null, null, null), current), Is.EqualTo("no values"));
         Assert.That(OptimizationRunner.DescribeProposal(new OptimizerNodeProposal(3.1, -0.4, -61, null), new CalibrationSettings()),
             Is.EqualTo("absorption=3.10 (was unset, scored as 2.70), rx_offset=0 (was unset, scored as 0), tx_ref=-61 (was unset, scored as -59)"),
@@ -195,16 +195,16 @@ public class OptimizationRunnerTests
     }
 
     [Test]
-    public async Task RunCycle_TxRefRxAdjShiftThatCancelsNodeToNode_IsRejected()
+    public async Task RunCycle_TxRefRxOffsetShiftThatCancelsNodeToNode_IsRejected()
     {
         var snapshot = SnapshotWith(5);
-        foreach (var m in snapshot.Measures) m.RssiRxAdj = 0; // measurements carry their rxAdj, so a proposal can re-base them
+        foreach (var m in snapshot.Measures) m.RssiRxOffset = 0; // measurements carry their rxOffset, so a proposal can re-base them
 
         await RunCycle(snapshot, new ConfigOptimization { Enabled = true, MinSamples = 5 }, new GaugeShiftedOptimizer());
 
         _mqtt.Verify(x => x.EnqueueAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<bool>()), Times.Never,
-            "a proposal that only wins by shifting txRef against rxAdj must not be applied");
-        Assert.That(_nss.Get("rx").Calibration.RxAdjRssi, Is.Null);
+            "a proposal that only wins by shifting txRef against rxOffset must not be applied");
+        Assert.That(_nss.Get("rx").Calibration.RxOffsetRssi, Is.Null);
         Assert.That(_nss.Get("tx0").Calibration.TxRefRssi, Is.Null);
     }
 
@@ -256,10 +256,10 @@ public class OptimizationRunnerTests
     [Test]
     public void LimitsReached_ValueThatRoundsOntoTheLimit_IsReported()
     {
-        // The runner stores rxAdj 29.6 as 30, so against a limit of 30 it is applied at the limit.
-        var reached = OptimizationRunner.LimitsReached(null, (int)Math.Round(29.6), null, Limits(("rx_adj_rssi_max", 30)));
+        // The runner stores rxOffset -29.6 as -30, so against a limit of -30 it is applied at the limit.
+        var reached = OptimizationRunner.LimitsReached(null, (int)Math.Round(-29.6), null, Limits(("rx_offset_rssi_min", -30)));
 
-        Assert.That(reached, Is.EqualTo(new[] { "rx_adj_rssi=30 (rx_adj_rssi_max)" }));
+        Assert.That(reached, Is.EqualTo(new[] { "rx_offset_rssi=-30 (rx_offset_rssi_min)" }));
     }
 
     [Test]
@@ -274,12 +274,12 @@ public class OptimizationRunnerTests
     [Test]
     public void LimitsReached_EachLimitAndEdge_IsNamed()
     {
-        var reached = OptimizationRunner.LimitsReached(2.0, 30, -70, new ConfigOptimization());
+        var reached = OptimizationRunner.LimitsReached(2.0, -30, -70, new ConfigOptimization());
 
         Assert.That(reached, Is.EqualTo(new[]
         {
             "absorption=2.00 (absorption_min)",
-            "rx_adj_rssi=30 (rx_adj_rssi_max)",
+            "rx_offset_rssi=-30 (rx_offset_rssi_min)",
             "tx_ref_rssi=-70 (tx_ref_rssi_min)"
         }));
     }
@@ -287,7 +287,7 @@ public class OptimizationRunnerTests
     [Test]
     public void LimitsReached_InsideLimits_OrNotApplied_IsNotReported()
     {
-        Assert.That(OptimizationRunner.LimitsReached(3.0, 29, -69, new ConfigOptimization()), Is.Empty);
+        Assert.That(OptimizationRunner.LimitsReached(3.0, -29, -69, new ConfigOptimization()), Is.Empty);
         Assert.That(OptimizationRunner.LimitsReached(null, null, null, new ConfigOptimization()), Is.Empty);
     }
 

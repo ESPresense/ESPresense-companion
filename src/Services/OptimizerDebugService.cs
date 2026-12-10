@@ -125,7 +125,7 @@ public class OptimizerDebugService
                     rssi.Count,
                     mean,
                     sd,
-                    g.Select(m => m.RssiRxAdj).Distinct().OrderBy(v => v).ToList(),
+                    g.Select(m => m.RssiRxOffset).Distinct().OrderBy(v => v).ToList(),
                     g.Average(m => m.RefRssi),
                     vars.Count > 0 ? vars.Average() : null,
                     last.Rx.Location.DistanceTo(last.Tx.Location),

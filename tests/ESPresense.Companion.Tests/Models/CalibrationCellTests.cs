@@ -14,7 +14,7 @@ public class CalibrationCellTests
     {
         var cell = new CalibrationCell(-59, 2, 2.7, 4, 4.5, -71, 0.25);
         Assert.That(JsonSerializer.Serialize(cell, CalibrationFixture.RestJson), Is.EqualTo(
-            """{"tx_ref_rssi":-59,"rx_adj_rssi":2,"absorption":2.7,"mapDistance":4,"distance":4.5,"rssi":-71,"diff":0.5,"percent":0.125,"var":0.25}"""));
+            """{"tx_ref_rssi":-59,"rx_offset_rssi":2,"absorption":2.7,"mapDistance":4,"distance":4.5,"rssi":-71,"diff":0.5,"percent":0.125,"var":0.25}"""));
     }
 
     [Test]
@@ -44,7 +44,7 @@ public class CalibrationCellTests
     public void IndexerAndContainsKey_UseWireKeys()
     {
         var cell = new CalibrationCell(null, -10, null, 2, 3, -65, null);
-        Assert.That(cell[CalibrationCellKeys.RxAdjRssi], Is.EqualTo(-10));
+        Assert.That(cell[CalibrationCellKeys.RxOffsetRssi], Is.EqualTo(-10));
         Assert.That(cell[CalibrationCellKeys.Diff], Is.EqualTo(1));
         Assert.That(cell.ContainsKey(CalibrationCellKeys.TxRefRssi), Is.False);
         Assert.Throws<KeyNotFoundException>(() => _ = cell[CalibrationCellKeys.Var]);

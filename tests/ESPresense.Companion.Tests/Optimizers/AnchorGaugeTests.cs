@@ -8,13 +8,13 @@ using Moq;
 namespace ESPresense.Companion.Tests.Optimizers;
 
 /// <summary>
-/// Node-to-node data has a gauge freedom: residual = rssi(rxAdj) - txRef + 10*absorption*log10(d)
-/// is unchanged when every receiver's rxAdj goes up k and every node's txRef goes down k (rssi is
-/// published as raw - rxAdj, so "every transmitter k dB hot" and "every receiver k dB hot" look the
+/// Node-to-node data has a gauge freedom: residual = rssi(rxOffset) - txRef + 10*absorption*log10(d)
+/// is unchanged when every receiver's rxOffset and every node's txRef go up k together (rssi is
+/// published as raw + rxOffset, so "every transmitter k dB hot" and "every receiver k dB hot" look the
 /// same). Anchored devices break it, because a device is ranged with its own rssi@1m and nothing
 /// changes that: their txRef is held, not fitted. These tests build a home with known per-receiver
 /// gain errors and a few anchors whose rssi@1m (-65) differs from the nodes' (-59), so holding an
-/// anchor anywhere but its rssi@1m shows up as a wrong rxAdj.
+/// anchor anywhere but its rssi@1m shows up as a wrong rxOffset.
 /// </summary>
 [FixtureLifeCycle(LifeCycle.InstancePerTestCase)]
 public class AnchorGaugeTests
@@ -46,11 +46,11 @@ public class AnchorGaugeTests
         ("a3", 14.0, 6.5, 0.3),
     };
 
-    /// <summary>Per-receiver gain error: what rxAdj should come out as. All inside the default -5..30 limits even shifted by the gauge.</summary>
+    /// <summary>Per-receiver gain error: the rxOffset that cancels it, so what rxOffset should come out as. All inside the default -30..5 limits even shifted by the gauge.</summary>
     private static readonly Dictionary<string, double> Bias = new()
     {
-        ["n01"] = 4, ["n02"] = 9, ["n03"] = 2, ["n04"] = 12,
-        ["n05"] = 7, ["n06"] = 3, ["n07"] = 10, ["n08"] = 5,
+        ["n01"] = -4, ["n02"] = -9, ["n03"] = -2, ["n04"] = -12,
+        ["n05"] = -7, ["n06"] = -3, ["n07"] = -10, ["n08"] = -5,
     };
 
     [SetUp]
@@ -76,8 +76,8 @@ public class AnchorGaugeTests
         new() { Id = l.Id, Name = l.Id, Location = new Point3D(l.X, l.Y, l.Z), IsAnchor = anchor };
 
     /// <summary>
-    /// Exact RSSI for this home, published the way the firmware does (raw - rxAdj, with rxAdj 0 at
-    /// capture): rssi = txRef + bias[rx] - 10*absorption*log10(d).
+    /// Exact RSSI for this home, published the way the firmware does (raw + rxOffset, with rxOffset 0 at
+    /// capture): rssi = txRef - bias[rx] - 10*absorption*log10(d).
     /// </summary>
     private static OptimizationSnapshot Synth(bool nodeToNode = true, bool anchors = true)
     {
@@ -90,8 +90,8 @@ public class AnchorGaugeTests
             {
                 Rx = rx,
                 Tx = tx,
-                Rssi = txRef + Bias[rx.Id] - 10 * Absorption * Math.Log10(d),
-                RssiRxAdj = 0,
+                Rssi = txRef - Bias[rx.Id] - 10 * Absorption * Math.Log10(d),
+                RssiRxOffset = 0,
                 RefRssi = txRef,
                 Distance = d,
             });
@@ -111,12 +111,12 @@ public class AnchorGaugeTests
     private static string[] NodeIds => NodeLayout.Select(l => l.Id).ToArray();
     private static string[] AnchorIds => AnchorLayout.Select(l => l.Id).ToArray();
 
-    /// <summary>The true calibration, optionally moved k dB along the gauge: rxAdj + k, every node's txRef - k.</summary>
+    /// <summary>The true calibration, optionally moved k dB along the gauge: rxOffset + k, every node's txRef + k.</summary>
     private static OptimizationResults Calibration(double k = 0)
     {
         var or = new OptimizationResults();
         foreach (var id in NodeIds)
-            or.Nodes[id] = new ProposedValues { Absorption = Absorption, RxAdjRssi = Bias[id] + k, TxRefRssi = NodeTxRef - k };
+            or.Nodes[id] = new ProposedValues { Absorption = Absorption, RxOffsetRssi = Bias[id] + k, TxRefRssi = NodeTxRef + k };
         return or;
     }
 
@@ -126,14 +126,14 @@ public class AnchorGaugeTests
 
     /// <summary>
     /// An incumbent that has drifted <see cref="Drift"/> dB along the gauge: every node's txRef configured
-    /// at -53 instead of -59 and every rxAdj that much low. Node-to-node it fits perfectly; anchors see the drift.
+    /// at -53 instead of -59 and every rxOffset that much high. Node-to-node it fits perfectly; anchors see the drift.
     /// </summary>
     private static NodeSettings DriftedSettings(string id)
     {
         var ns = new NodeSettings(id);
         if (!Bias.ContainsKey(id)) return ns;
         ns.Calibration.TxRefRssi = (int)(NodeTxRef + Drift);
-        ns.Calibration.RxAdjRssi = (int)(Bias[id] - Drift);
+        ns.Calibration.RxOffsetRssi = (int)(Bias[id] + Drift);
         ns.Calibration.Absorption = Absorption;
         return ns;
     }
@@ -192,31 +192,31 @@ public class AnchorGaugeTests
     /// <summary>
     /// The fit itself. The incumbent has drifted 6 dB along the gauge (<see cref="DriftedSettings"/>: every node's txRef configured
     /// at -53 instead of -59), which node-to-node data cannot see, so without anchors the txRef prior
-    /// keeps the fit on the drifted side of the ridge and every rxAdj comes out ~6 dB low. With
-    /// anchors, whose txRef is held at their rssi@1m, the ridge is gone: rxAdj lands on the true
+    /// keeps the fit on the drifted side of the ridge and every rxOffset comes out ~6 dB high. With
+    /// anchors, whose txRef is held at their rssi@1m, the ridge is gone: rxOffset lands on the true
     /// gain errors and the node txRefs return to -59. (For per_node_absorption this also needs the
     /// txRef prior to let go of the common shift when anchors are present; held at the drifted
-    /// incumbent it pulled rxAdj 2.5 dB back toward it.)
+    /// incumbent it pulled rxOffset 2.5 dB back toward it.)
     /// </summary>
     [Test]
     public void Optimize_AnchorsPinTheGauge()
     {
         Dictionary<string, NodeSettings> Drifted() => NodeIds.ToDictionary(id => id, DriftedSettings);
 
-        double MeanRxAdjError(OptimizationResults r) => NodeIds.Average(id => r.Nodes[id].RxAdjRssi!.Value - Bias[id]);
+        double MeanRxOffsetError(OptimizationResults r) => NodeIds.Average(id => r.Nodes[id].RxOffsetRssi!.Value - Bias[id]);
 
         var free = Make().Optimize(Synth(anchors: false), Drifted());
         var pinned = Make().Optimize(Synth(), Drifted());
 
-        var freeError = MeanRxAdjError(free);
-        var pinnedError = MeanRxAdjError(pinned);
-        TestContext.WriteLine($"mean rxAdj error without anchors {freeError:0.00} dB, with anchors {pinnedError:0.00} dB");
+        var freeError = MeanRxOffsetError(free);
+        var pinnedError = MeanRxOffsetError(pinned);
+        TestContext.WriteLine($"mean rxOffset error without anchors {freeError:0.00} dB, with anchors {pinnedError:0.00} dB");
 
         Assert.That(Math.Abs(freeError), Is.GreaterThan(2), "sanity: without anchors the fit should sit on the drifted side of the gauge");
-        Assert.That(pinnedError, Is.EqualTo(0).Within(0.5), "anchors should place rxAdj in absolute terms");
+        Assert.That(pinnedError, Is.EqualTo(0).Within(0.5), "anchors should place rxOffset in absolute terms");
         foreach (var id in NodeIds)
         {
-            Assert.That(pinned.Nodes[id].RxAdjRssi, Is.EqualTo(Bias[id]).Within(1.0), $"{id} rxAdj");
+            Assert.That(pinned.Nodes[id].RxOffsetRssi, Is.EqualTo(Bias[id]).Within(1.0), $"{id} rxOffset");
             Assert.That(pinned.Nodes[id].TxRefRssi, Is.EqualTo(NodeTxRef).Within(1.0), $"{id} txRef");
         }
     }
@@ -224,7 +224,7 @@ public class AnchorGaugeTests
     /// <summary>
     /// An anchored device's txRef is not a parameter: no proposal names it, so the runner never
     /// publishes calibration to a device id, and the value it is held at is its rssi@1m. With anchors
-    /// only, that is visible directly: holding them anywhere but -65 would push every rxAdj off by
+    /// only, that is visible directly: holding them anywhere but -65 would push every rxOffset off by
     /// the difference.
     /// </summary>
     [Test]
@@ -238,7 +238,7 @@ public class AnchorGaugeTests
             foreach (var id in AnchorIds)
                 Assert.That(results.Nodes.TryGetValue(id, out var pv) ? pv.TxRefRssi : null, Is.Null, $"{id} is anchored; its txRef must not be proposed");
             foreach (var id in NodeIds)
-                Assert.That(results.Nodes[id].RxAdjRssi, Is.EqualTo(Bias[id]).Within(1.0), $"{id} rxAdj with the anchors held at rssi@1m");
+                Assert.That(results.Nodes[id].RxOffsetRssi, Is.EqualTo(Bias[id]).Within(1.0), $"{id} rxOffset with the anchors held at rssi@1m");
         }
     }
 
@@ -246,7 +246,7 @@ public class AnchorGaugeTests
     /// The acceptance limit this fix leaves in place, pinned down so it is a known behaviour rather than a
     /// surprise. From the same drifted incumbent, the anchored fit recovers the true calibration and beats
     /// the incumbent node-to-node. But the device-frame gate scores it with every node's txRef held at the
-    /// incumbent's -53, so the corrected rxAdj puts the 56 node-to-node links 6 dB out to fix the 24 anchor
+    /// incumbent's -53, so the corrected rxOffset puts the 56 node-to-node links 6 dB out to fix the 24 anchor
     /// links, and the gate turns it down. While node links outnumber anchor links, a drifted incumbent is
     /// not walked back by this gate; changing that means changing the gate, which #1859 left as is.
     /// </summary>
@@ -262,7 +262,7 @@ public class AnchorGaugeTests
         var proposal = cycle.Report.Proposals.Single();
         Assert.That(training.Measures.Count(m => m.Tx.IsAnchor), Is.LessThan(training.Measures.Count(m => !m.Tx.IsAnchor)), "sanity: node links outnumber anchor links");
         foreach (var id in NodeIds)
-            Assert.That(proposal.Nodes[id].RxAdjRssi, Is.EqualTo(Bias[id]).Within(1.0), $"sanity: {id} rxAdj recovered");
+            Assert.That(proposal.Nodes[id].RxOffsetRssi, Is.EqualTo(Bias[id]).Within(1.0), $"sanity: {id} rxOffset recovered");
         Assert.That(proposal.Gates.Improvement.Passed, Is.True, "the recovery beats the drifted incumbent on the held-out data");
         Assert.That(proposal.Gates.DeviceFrame, Is.Not.Null);
         Assert.That(proposal.Gates.DeviceFrame!.Passed, Is.False, "with node txRefs held at the drifted incumbent, the recovery loses");
@@ -289,7 +289,7 @@ public class AnchorGaugeTests
         var results = Make().Optimize(os, new Dictionary<string, NodeSettings>());
         Assert.That(results.Nodes.ContainsKey("a1"), Is.False, "an anchor must never get a proposal, usable or not");
         foreach (var id in NodeIds)
-            Assert.That(results.Nodes[id].RxAdjRssi, Is.EqualTo(Bias[id]).Within(1.0), $"{id} rxAdj, from the anchors that do have an rssi@1m");
+            Assert.That(results.Nodes[id].RxOffsetRssi, Is.EqualTo(Bias[id]).Within(1.0), $"{id} rxOffset, from the anchors that do have an rssi@1m");
 
         var eval = Calibration().Evaluate(new List<OptimizationSnapshot> { os }, NoSettings);
         Assert.That(eval.Samples, Is.EqualTo(os.Measures.Count - unusable.Count), "scoring skips it too");
@@ -298,13 +298,13 @@ public class AnchorGaugeTests
 
     /// <summary>
     /// A wrong anchor. With anchors present nothing but the anchor links places the gauge (the txRef prior
-    /// lets go of the common shift), so an anchor whose rssi@1m is off moves every rxAdj. One of three
-    /// equally-heard anchors reporting 3 dB hot should move rxAdj by about a third of that, in the
+    /// lets go of the common shift), so an anchor whose rssi@1m is off moves every rxOffset. One of three
+    /// equally-heard anchors reporting 3 dB hot should move rxOffset by about a third of that, in the
     /// direction the bias implies, and no node by more than the bias itself. This documents how much a
     /// single bad anchor costs, and catches a change that starts trusting one anchor over the rest.
     /// </summary>
     [Test]
-    public void OneBiasedAnchor_MovesRxAdjByItsShareOfTheBias()
+    public void OneBiasedAnchor_MovesRxOffsetByItsShareOfTheBias()
     {
         const double bias = 3;
         var os = Synth();
@@ -312,22 +312,22 @@ public class AnchorGaugeTests
 
         var results = Make().Optimize(os, new Dictionary<string, NodeSettings>());
 
-        var errors = NodeIds.ToDictionary(id => id, id => results.Nodes[id].RxAdjRssi!.Value - Bias[id]);
+        var errors = NodeIds.ToDictionary(id => id, id => results.Nodes[id].RxOffsetRssi!.Value - Bias[id]);
         var mean = errors.Values.Average();
-        TestContext.WriteLine($"one of {AnchorIds.Length} anchors {bias} dB hot: mean rxAdj error {mean:0.00} dB, range {errors.Values.Min():0.00}..{errors.Values.Max():0.00}");
+        TestContext.WriteLine($"one of {AnchorIds.Length} anchors {bias} dB hot: mean rxOffset error {mean:0.00} dB, range {errors.Values.Min():0.00}..{errors.Values.Max():0.00}");
 
-        // Held 3 dB too high, the anchor predicts its links 3 dB louder than they are; lowering rxAdj
-        // (rssi is raw - rxAdj, so that raises the measured side) is how the fit meets it part way.
-        Assert.That(mean, Is.EqualTo(-bias / AnchorIds.Length).Within(0.5), "about the biased anchor's share of the bias");
+        // Held 3 dB too high, the anchor predicts its links 3 dB louder than they are; raising rxOffset
+        // (rssi is raw + rxOffset, so that raises the measured side) is how the fit meets it part way.
+        Assert.That(mean, Is.EqualTo(bias / AnchorIds.Length).Within(0.5), "about the biased anchor's share of the bias");
         foreach (var (id, e) in errors)
-            Assert.That(Math.Abs(e), Is.LessThan(bias), $"{id}: a single biased anchor must not move rxAdj by more than its bias");
+            Assert.That(Math.Abs(e), Is.LessThan(bias), $"{id}: a single biased anchor must not move rxOffset by more than its bias");
     }
 
     /// <summary>
     /// The prior's re-centring on its own: with anchors present, where the incumbent's txRefs sit as a
     /// group must not matter, only how they sit relative to each other. The same data fitted from an
     /// incumbent on the true gauge and from one drifted 6 dB along it must give the same calibration.
-    /// (Without the re-centring the drifted start pulled rxAdj 2.5 dB toward itself.) With no anchors the
+    /// (Without the re-centring the drifted start pulled rxOffset 2.5 dB toward itself.) With no anchors the
     /// full prior is what places the gauge, so there the start must still matter.
     /// </summary>
     [Test]
@@ -338,7 +338,7 @@ public class AnchorGaugeTests
             var ns = new NodeSettings(id);
             if (!Bias.ContainsKey(id)) return ns;
             ns.Calibration.TxRefRssi = (int)NodeTxRef;
-            ns.Calibration.RxAdjRssi = (int)Bias[id];
+            ns.Calibration.RxOffsetRssi = (int)Bias[id];
             ns.Calibration.Absorption = Absorption;
             return ns;
         }
@@ -348,14 +348,14 @@ public class AnchorGaugeTests
         var fromDrifted = Make().Optimize(anchored, NodeIds.ToDictionary(id => id, DriftedSettings));
         foreach (var id in NodeIds)
         {
-            Assert.That(fromDrifted.Nodes[id].RxAdjRssi, Is.EqualTo(fromTrue.Nodes[id].RxAdjRssi).Within(0.1), $"{id} rxAdj");
+            Assert.That(fromDrifted.Nodes[id].RxOffsetRssi, Is.EqualTo(fromTrue.Nodes[id].RxOffsetRssi).Within(0.1), $"{id} rxOffset");
             Assert.That(fromDrifted.Nodes[id].TxRefRssi, Is.EqualTo(fromTrue.Nodes[id].TxRefRssi).Within(0.1), $"{id} txRef");
         }
 
         var nodesOnly = Synth(anchors: false);
         var freeFromTrue = Make().Optimize(nodesOnly, NodeIds.ToDictionary(id => id, OnGauge));
         var freeFromDrifted = Make().Optimize(nodesOnly, NodeIds.ToDictionary(id => id, DriftedSettings));
-        Assert.That(NodeIds.Average(id => freeFromTrue.Nodes[id].RxAdjRssi!.Value - freeFromDrifted.Nodes[id].RxAdjRssi!.Value),
-            Is.EqualTo(Drift).Within(0.5), "sanity: without anchors the prior still places the gauge where the incumbent is");
+        Assert.That(NodeIds.Average(id => freeFromTrue.Nodes[id].RxOffsetRssi!.Value - freeFromDrifted.Nodes[id].RxOffsetRssi!.Value),
+            Is.EqualTo(-Drift).Within(0.5), "sanity: without anchors the prior still places the gauge where the incumbent is");
     }
 }

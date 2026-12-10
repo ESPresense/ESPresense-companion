@@ -281,16 +281,16 @@ internal class OptimizationRunner : BackgroundService
     /// Device frame: a proposal that moves txRef must also win with txRef held, because node-to-node data
     /// cannot tell "every transmitter k dB loud" from "every receiver k dB deaf" while every device, ranged
     /// with its own rssi@1m, can. Scoring in RSSI space is blind to that shift; the robot survey showed it
-    /// as rxAdj climbing cycle after cycle.
+    /// as rxOffset climbing cycle after cycle.
     ///
     /// Every snapshot: the proposal must beat the incumbent on each eval snapshot on its own, not just on
-    /// the aggregate. rxAdj and absorption trade off almost perfectly over the narrow band of distances
+    /// the aggregate. rxOffset and absorption trade off almost perfectly over the narrow band of distances
     /// one receiver sees, so on a home that has not changed, noise alone used to move settings by several
     /// dB every cycle along that ridge.
     ///
     /// Best of: proposals are all scored against the same incumbent and only the best is applied, rather
     /// than applied greedily in list order, which let an absorption-only proposal land on top of another
-    /// optimizer's rxAdj: a pair nobody fitted.
+    /// optimizer's rxOffset: a pair nobody fitted.
     /// </summary>
     internal async Task RunCycleAsync(OptimizationSnapshot os, IReadOnlyList<OptimizationSnapshot> oss, ConfigOptimization optimization, IList<IOptimizer> optimizers)
     {
@@ -357,18 +357,17 @@ internal class OptimizationRunner : BackgroundService
     {
         foreach (var (id, result) in chosenResults.Nodes)
         {
-            // Logged as the firmware v5 receiver offset (added to every reading), the negation of RxAdjRssi.
             _logger.LogInformation("Applied {NodeId,-20}: Absorption={Absorption:0.00}, RxOffset={RxOffset:00}, TxRef={TxRef:00}, Error={Error}",
-                id, result.Absorption, -result.RxAdjRssi, result.TxRefRssi, result.Error);
+                id, result.Absorption, result.RxOffsetRssi, result.TxRefRssi, result.Error);
 
             var nodeSettings = _nsd.Get(id);
             if (result.Absorption != null) nodeSettings.Calibration.Absorption = result.Absorption;
-            if (result.RxAdjRssi != null) nodeSettings.Calibration.RxAdjRssi = (int?)Math.Round(result.RxAdjRssi.Value);
+            if (result.RxOffsetRssi != null) nodeSettings.Calibration.RxOffsetRssi = (int?)Math.Round(result.RxOffsetRssi.Value);
             if (result.TxRefRssi != null) nodeSettings.Calibration.TxRefRssi = (int?)Math.Round(result.TxRefRssi.Value);
 
             var atLimit = LimitsReached(
                 result.Absorption != null ? nodeSettings.Calibration.Absorption : null,
-                result.RxAdjRssi != null ? nodeSettings.Calibration.RxAdjRssi : null,
+                result.RxOffsetRssi != null ? nodeSettings.Calibration.RxOffsetRssi : null,
                 result.TxRefRssi != null ? nodeSettings.Calibration.TxRefRssi : null,
                 optimization);
             if (atLimit.Count > 0)
@@ -394,7 +393,7 @@ internal class OptimizationRunner : BackgroundService
                     p.Optimizer, composite, bestScore, corr, rmse);
                 break;
             case OptimizerGateDecision.DeviceFrame:
-                _logger.LogInformation("Optimizer {Optimizer,-24} rejected: better node-to-node (Composite={Composite:0.000}) but not with txRef held (Composite={DeviceComposite:0.000} <= Best={Best:0.000}); the gain is a txRef/rxAdj shift devices would see as range bias",
+                _logger.LogInformation("Optimizer {Optimizer,-24} rejected: better node-to-node (Composite={Composite:0.000}) but not with txRef held (Composite={DeviceComposite:0.000} <= Best={Best:0.000}); the gain is a txRef/rxOffset shift devices would see as range bias",
                     p.Optimizer, composite, p.Gates.DeviceFrame!.Composite, bestScore);
                 break;
             case OptimizerGateDecision.EverySnapshot:
@@ -533,8 +532,7 @@ internal class OptimizationRunner : BackgroundService
     /// <summary>
     /// "absorption=3.10 (was 2.95), rx_offset=-3 (was 4), tx_ref=-61 (was unset, scored as -59), error=4.20", leaving out
     /// values not proposed. An unset incumbent value is shown with the default <see cref="OptimizationResults"/>
-    /// scores it with, labelled as such so it is not mistaken for a setting the node reported. rxAdj is shown as the
-    /// firmware v5 receiver offset (rx_offset_rssi, added to every reading): the negation of RxAdjRssi.
+    /// scores it with, labelled as such so it is not mistaken for a setting the node reported.
     /// </summary>
     internal static string DescribeProposal(OptimizerNodeProposal proposed, CalibrationSettings current)
     {
@@ -544,7 +542,7 @@ internal class OptimizationRunner : BackgroundService
         static string Was(double? v, double scoredAs, string format) => v is { } d ? $"was {F(d, format)}" : $"was unset, scored as {F(scoredAs, format)}";
         var parts = new List<string>();
         if (proposed.Absorption is { } a) parts.Add($"absorption={F(a, "0.00")} ({Was(current.Absorption, OptimizationResults.DefaultAbsorption, "0.00")})");
-        if (proposed.RxAdjRssi is { } r) parts.Add($"rx_offset={F(-r, "0")} ({Was(-current.RxAdjRssi, -OptimizationResults.DefaultRxAdjRssi, "0")})");
+        if (proposed.RxOffsetRssi is { } r) parts.Add($"rx_offset={F(r, "0")} ({Was(current.RxOffsetRssi, OptimizationResults.DefaultRxOffsetRssi, "0")})");
         if (proposed.TxRefRssi is { } t) parts.Add($"tx_ref={F(t, "0")} ({Was(current.TxRefRssi, OptimizationResults.DefaultTxRefRssi, "0")})");
         if (proposed.Error is { } e) parts.Add($"error={F(e, "0.00")}");
         return parts.Count > 0 ? string.Join(", ", parts) : "no values";
@@ -552,11 +550,11 @@ internal class OptimizationRunner : BackgroundService
 
     /// <summary>
     /// Which of the values being applied sit on a configured optimization limit. Checked on what is
-    /// actually applied, not the raw fit: rxAdj and txRef are stored as whole dB and absorption is
+    /// actually applied, not the raw fit: rxOffset and txRef are stored as whole dB and absorption is
     /// published to two decimals, so a fit of 29.6 against a limit of 30 lands on the limit.
     /// A limit pair with min == max pins the value on purpose and is not reported.
     /// </summary>
-    internal static List<string> LimitsReached(double? absorption, int? rxAdjRssi, int? txRefRssi, ConfigOptimization optimization)
+    internal static List<string> LimitsReached(double? absorption, int? rxOffsetRssi, int? txRefRssi, ConfigOptimization optimization)
     {
         var reached = new List<string>();
 
@@ -574,7 +572,7 @@ internal class OptimizationRunner : BackgroundService
 
         Check("absorption", absorption.HasValue ? Published(absorption.Value) : null,
             Published(optimization.AbsorptionMin), Published(optimization.AbsorptionMax), "0.00");
-        Check("rx_adj_rssi", rxAdjRssi, Math.Round(optimization.RxAdjRssiMin), Math.Round(optimization.RxAdjRssiMax), "0");
+        Check("rx_offset_rssi", rxOffsetRssi, Math.Round(optimization.RxOffsetRssiMin), Math.Round(optimization.RxOffsetRssiMax), "0");
         Check("tx_ref_rssi", txRefRssi, Math.Round(optimization.TxRefRssiMin), Math.Round(optimization.TxRefRssiMax), "0");
         return reached;
     }

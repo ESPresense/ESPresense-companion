@@ -90,7 +90,7 @@ internal static class OptimizationCycle
         {
             results.Nodes.TryGetValue(id, out var pv);
             var cal = Frozen(id).Calibration;
-            return (pv?.RxAdjRssi ?? cal.RxAdjRssi ?? 0, pv?.Absorption ?? cal.Absorption ?? 2.7);
+            return (pv?.RxOffsetRssi ?? cal.RxOffsetRssi ?? 0, pv?.Absorption ?? cal.Absorption ?? 2.7);
         });
 
         var baselineResults = new OptimizationResults();
@@ -130,7 +130,7 @@ internal static class OptimizationCycle
                 IsFinite(composite) && !(composite <= bestScore + optimization.MinimumImprovement));
 
             // A proposal that moves txRef must also win with txRef held where it is: devices are ranged
-            // with their own rssi@1m, so a txRef/rxAdj shift that cancels node-to-node is a plain range
+            // with their own rssi@1m, so a txRef/rxOffset shift that cancels node-to-node is a plain range
             // bias for every device. See OptimizationResults.Evaluate.
             OptimizerDeviceFrameGate? deviceFrame = null;
             var movesTxRef = results.Nodes.Values.Any(r => r.TxRefRssi != null);
@@ -142,7 +142,7 @@ internal static class OptimizationCycle
                     IsFinite(deviceComposite) && !(deviceComposite <= bestScore));
             }
 
-            // On a home that has not changed, successive snapshots differ only by noise, and rxAdj and
+            // On a home that has not changed, successive snapshots differ only by noise, and rxOffset and
             // absorption trade off almost perfectly over the narrow band of distances one receiver sees.
             // A proposal that is ahead on the aggregate because one snapshot's noise favours it would be
             // applied, then undone by the next cycle's noise, and settings wander along that ridge
@@ -173,7 +173,7 @@ internal static class OptimizationCycle
 
         // Every optimizer is scored against the same incumbent and only the best passing proposal is
         // applied. Applying them greedily in sequence made the outcome depend on list order, and let an
-        // absorption-only proposal land on top of another optimizer's rxAdj: a pair nobody fitted.
+        // absorption-only proposal land on top of another optimizer's rxOffset: a pair nobody fitted.
         int? selected = null;
         for (var i = 0; i < scored.Count; i++)
             if (scored[i].Decision == OptimizerGateDecision.Passed && (selected == null || scored[i].Score.Composite > scored[selected.Value].Score.Composite))

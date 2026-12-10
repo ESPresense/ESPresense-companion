@@ -37,21 +37,37 @@ namespace ESPresense.Services
         /// sends an update via the MQTT coordinator along with the previous value.
         /// </remarks>
         /// <summary>
-        /// Resets a node's calibration (absorption, rx_adj_rssi, tx_ref_rssi) to the node's own defaults by
-        /// sending each an empty payload. A literal 0 is a value, not a reset: before firmware v5 the
-        /// ESP32-S3 rx_adj_rssi default is +20 (v5's rx_offset_rssi defaults to 0 on every chip).
+        /// Resets a node's calibration (absorption, receiver offset, tx_ref_rssi) to the node's own defaults by
+        /// sending each an empty payload. A literal 0 is a value, not a reset: before firmware v5 the ESP32-S3
+        /// default was not 0 (v5's rx_offset_rssi defaults to 0 on every chip).
         /// </summary>
+        /// <summary>
+        /// The one place the receiver offset is written to a node, and where its firmware matters: v5 nodes take
+        /// rx_offset_rssi as is; older nodes only know <see cref="FirmwareV4.ReceiverOffsetTopic"/>, subtracted, so
+        /// they get the negated value. "*" reaches a fleet that can mix firmware, and its own cache entry says
+        /// nothing about any node's convention, so it writes both (old firmware ignores the topic it doesn't know).
+        /// </summary>
+        private async Task PublishRxOffset(string id, bool retain, CalibrationSettings old, int? offset, bool reset)
+        {
+            if (id == "*" || old.UsesRxOffset)
+            {
+                if (reset) await mqtt.UpdateSetting(logger, id, "rx_offset_rssi", "", retain, old.RxOffsetRssi?.ToString());
+                else await mqtt.UpdateSetting(logger, id, "rx_offset_rssi", offset, retain, old.RxOffsetRssi);
+            }
+            if (id == "*" || !old.UsesRxOffset)
+            {
+                var oldV4 = FirmwareV4.FromOffset(old.RxOffsetRssi);
+                if (reset) await mqtt.UpdateSetting(logger, id, FirmwareV4.ReceiverOffsetTopic, "", retain, oldV4?.ToString());
+                else await mqtt.UpdateSetting(logger, id, FirmwareV4.ReceiverOffsetTopic, FirmwareV4.FromOffset(offset), retain, oldV4);
+            }
+        }
+
         public async Task ResetCalibration(string id)
         {
             var retain = id == "*";
             var old = Get(id).Calibration;
             await mqtt.UpdateSetting(logger, id, "absorption", "", retain, old.Absorption?.ToString());
-            // "*" reaches a fleet that can mix firmware, and its own cache entry says nothing about any
-            // node's convention, so it resets both topics; a single node gets the one it uses.
-            if (id == "*" || !old.UsesRxOffset)
-                await mqtt.UpdateSetting(logger, id, "rx_adj_rssi", "", retain, old.RxAdjRssi?.ToString());
-            if (id == "*" || old.UsesRxOffset)
-                await mqtt.UpdateSetting(logger, id, "rx_offset_rssi", "", retain, (-old.RxAdjRssi)?.ToString());
+            await PublishRxOffset(id, retain, old, null, reset: true);
             await mqtt.UpdateSetting(logger, id, "tx_ref_rssi", "", retain, old.TxRefRssi?.ToString());
         }
 
@@ -107,15 +123,8 @@ namespace ESPresense.Services
             if (ds.Calibration.Absorption != null && ds.Calibration.Absorption != old.Calibration.Absorption)
                 await mqtt.UpdateSetting(logger, id, "absorption", ds.Calibration.Absorption, retain, old.Calibration.Absorption);
 
-            if (ds.Calibration.RxAdjRssi != null && ds.Calibration.RxAdjRssi != old.Calibration.RxAdjRssi)
-            {
-                // v5 nodes take the added rx_offset_rssi; older ones the subtracted rx_adj_rssi. "*" can
-                // reach both, so it sends both (old firmware ignores the topic it doesn't know).
-                if (id == "*" || !old.Calibration.UsesRxOffset)
-                    await mqtt.UpdateSetting(logger, id, "rx_adj_rssi", ds.Calibration.RxAdjRssi, retain, old.Calibration.RxAdjRssi);
-                if (id == "*" || old.Calibration.UsesRxOffset)
-                    await mqtt.UpdateSetting(logger, id, "rx_offset_rssi", -ds.Calibration.RxAdjRssi, retain, -old.Calibration.RxAdjRssi);
-            }
+            if (ds.Calibration.RxOffsetRssi != null && ds.Calibration.RxOffsetRssi != old.Calibration.RxOffsetRssi)
+                await PublishRxOffset(id, retain, old.Calibration, ds.Calibration.RxOffsetRssi, reset: false);
 
             if (ds.Calibration.TxRefRssi != null && ds.Calibration.TxRefRssi != old.Calibration.TxRefRssi)
                 await mqtt.UpdateSetting(logger, id, "tx_ref_rssi", ds.Calibration.TxRefRssi, retain, old.Calibration.TxRefRssi);
@@ -160,7 +169,7 @@ namespace ESPresense.Services
 
             // 0 is published as "0" (ESPresense-companion#1765) and echoes back as 0, so it is cached as is.
             merged.Calibration.Absorption = incoming.Calibration.Absorption ?? merged.Calibration.Absorption;
-            merged.Calibration.RxAdjRssi = incoming.Calibration.RxAdjRssi ?? merged.Calibration.RxAdjRssi;
+            merged.Calibration.RxOffsetRssi = incoming.Calibration.RxOffsetRssi ?? merged.Calibration.RxOffsetRssi;
             merged.Calibration.TxRefRssi = incoming.Calibration.TxRefRssi ?? merged.Calibration.TxRefRssi;
             merged.Calibration.RxRefRssi = incoming.Calibration.RxRefRssi ?? merged.Calibration.RxRefRssi;
 
@@ -245,17 +254,17 @@ namespace ESPresense.Services
                             case "absorption":
                                 ns.Calibration.Absorption = ParsingUtils.ParseDoubleOrDefault(arg.Payload);
                                 break;
-                            case "rx_adj_rssi":
-                                // A v5 node clears this retained topic with an empty message; its value is
-                                // rx_offset_rssi. A non-empty value means the node runs older firmware again
-                                // (e.g. a downgrade), so it is back on rx_adj_rssi.
-                                if (string.IsNullOrEmpty(arg.Payload) && ns.Calibration.UsesRxOffset) return Task.CompletedTask;
-                                if (!string.IsNullOrEmpty(arg.Payload)) ns.Calibration.UsesRxOffset = false;
-                                ns.Calibration.RxAdjRssi = ParsingUtils.ParseIntOrDefault(arg.Payload);
-                                break;
                             case "rx_offset_rssi":
                                 ns.Calibration.UsesRxOffset = true;
-                                ns.Calibration.RxAdjRssi = -ParsingUtils.ParseIntOrDefault(arg.Payload);
+                                ns.Calibration.RxOffsetRssi = ParsingUtils.ParseIntOrDefault(arg.Payload);
+                                break;
+                            case FirmwareV4.ReceiverOffsetTopic:
+                                // Pre-v5 firmware's subtracted receiver offset. A v5 node clears this retained topic
+                                // with an empty message; its value is rx_offset_rssi. A non-empty value means the node
+                                // runs older firmware again (e.g. a downgrade), so it is back on this topic.
+                                if (string.IsNullOrEmpty(arg.Payload) && ns.Calibration.UsesRxOffset) return Task.CompletedTask;
+                                if (!string.IsNullOrEmpty(arg.Payload)) ns.Calibration.UsesRxOffset = false;
+                                ns.Calibration.RxOffsetRssi = FirmwareV4.ToOffset(ParsingUtils.ParseIntOrDefault(arg.Payload));
                                 break;
                             case "tx_ref_rssi":
                                 ns.Calibration.TxRefRssi = ParsingUtils.ParseIntOrDefault(arg.Payload);

@@ -84,15 +84,12 @@ public class FilteringSettings
 public class CalibrationSettings
 {
     public int? RxRefRssi { get; set; }
+    /// <summary>Receiver offset, added to every raw reading: rssi = raw + RxOffsetRssi (firmware v5's rx_offset_rssi).</summary>
+    [System.ComponentModel.Description("Receiver offset in dB, added to every raw reading this node receives (rssi = raw + rxOffsetRssi). Default 0.")]
+    public int? RxOffsetRssi { get; set; }
     /// <summary>
-    /// Receiver adjustment in the subtracted convention: rssi = raw - RxAdjRssi. Kept under this name for the
-    /// API, saved state and pre-v5 nodes; what firmware v5 and the UI call the Receiver offset is its negation.
-    /// </summary>
-    [System.ComponentModel.Description("Subtracted from every raw reading (rssi = raw - rxAdjRssi). Firmware v5's Receiver offset (rx_offset_rssi), which is added, is its negation: a Receiver offset of +3 is rxAdjRssi -3.")]
-    public int? RxAdjRssi { get; set; }
-    /// <summary>
-    /// The node reported rx_offset_rssi (v5 firmware, added: rssi = raw + offset). RxAdjRssi then holds
-    /// -rx_offset_rssi, and writes and resets go to rx_offset_rssi.
+    /// The node reported rx_offset_rssi (v5 firmware). When false the node is on older firmware, which only
+    /// knows the subtracted <see cref="FirmwareV4.ReceiverOffsetTopic"/>; writes and resets are routed by this.
     /// </summary>
     public bool UsesRxOffset { get; set; }
     public double? Absorption { get; set; }

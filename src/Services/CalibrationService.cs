@@ -40,7 +40,7 @@ public class CalibrationService(State state, NodeSettingsStore nsd)
             {
                 var rxNs = Settings(rxId);
                 Put(txM, rx.Rx?.Name ?? rxId, new CalibrationCell(
-                    txNs.Calibration.TxRefRssi, rxNs.Calibration.RxAdjRssi, rxNs.Calibration.Absorption,
+                    txNs.Calibration.TxRefRssi, rxNs.Calibration.RxOffsetRssi, rxNs.Calibration.Absorption,
                     rx.MapDistance, rx.Distance, rx.Rssi, rx.DistVar));
 
                 if (rx.MapDistance > 0 && rx.Distance > 0)
@@ -68,7 +68,7 @@ public class CalibrationService(State state, NodeSettingsStore nsd)
 
                 // Anchored devices don't have tx calibration settings, but receivers still have their settings
                 Put(txM, rxNode.Name ?? rxNode.Id, new CalibrationCell(
-                    null, rxNs.Calibration.RxAdjRssi, rxNs.Calibration.Absorption,
+                    null, rxNs.Calibration.RxOffsetRssi, rxNs.Calibration.Absorption,
                     mapDistance, deviceNode.Distance, deviceNode.Rssi, deviceNode.DistVar));
 
                 if (mapDistance > 0 && deviceNode.Distance > 0)

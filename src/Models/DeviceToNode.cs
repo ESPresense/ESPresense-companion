@@ -9,8 +9,8 @@ public class DeviceToNode(Device device, Node node)
     public double? DistVar { get; set; }
 
     public double Rssi { get; set; }
-    /// <summary>The node's rxAdj when it sent this reading; the firmware publishes rssi = raw - rxAdj.</summary>
-    public double? RssiRxAdj { get; set; }
+    /// <summary>The node's rxOffset when it sent this reading; the firmware publishes rssi = raw + rxOffset.</summary>
+    public double? RssiRxOffset { get; set; }
     public double? RssiVar { get; set; }
     public double RefRssi { get; set; }
 
@@ -37,7 +37,7 @@ public class DeviceToNode(Device device, Node node)
                 Distance = Distance,
                 DistVar = DistVar,
                 Rssi = Rssi,
-                RssiRxAdj = RssiRxAdj,
+                RssiRxOffset = RssiRxOffset,
                 RssiVar = RssiVar,
                 RefRssi = RefRssi,
                 LastHit = LastHit,
@@ -52,7 +52,7 @@ public class DeviceToNode(Device device, Node node)
         lock (_gate)
         {
             Rssi = payload.Rssi;
-            RssiRxAdj = payload.RssiRxAdj;
+            RssiRxOffset = payload.RssiRxOffset;
             RssiVar = payload.RssiVar;
             RefRssi = payload.RefRssi;
             moved = Math.Abs(LastDistance - payload.Distance) > 0.25;
