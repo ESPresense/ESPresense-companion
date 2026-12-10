@@ -102,13 +102,25 @@ public class Scenario(Config? config, ILocate locator, string? name)
         }
     }
 
+    internal bool LocateBatch()
+    {
+        // A floor without a usable fix can clear its scenario's room/confidence. Preserve
+        // the last published fix if none of the floors can use this batch.
+        var previous = (Room, Floor, LastHit, Confidence, Fixes);
+        Trace = null;
+        var moved = Locate();
+        if (Trace?.Outcome is not (LocatorOutcome.Solved or LocatorOutcome.Fallback))
+            (Room, Floor, LastHit, Confidence, Fixes) = previous;
+        return moved;
+    }
+
     /// <summary>
     /// Takes the device's current readings for one solve and notes their version, so
     /// <see cref="ThrowIfSuperseded"/> can stop the solve once a newer reading arrives.
     /// </summary>
     internal DeviceToNode[] TakeReadings(Device device)
     {
-        _solveDevice = device;
+        _solveDevice = device.BatchReadings == null ? device : null;
         _solveVersion = device.ReadingVersion; // before the copy: a reading landing during it bumps past this
         return device.CurrentReadings();
     }

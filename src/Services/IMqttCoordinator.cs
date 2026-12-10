@@ -11,6 +11,8 @@ public interface IMqttCoordinator
 
     // Events
     event Func<DeviceSettingsEventArgs, Task>? DeviceConfigReceivedAsync;
+    // Tracking consumes each parsed measurement at ingress, before asynchronous observers.
+    event Func<DeviceMessageEventArgs, Task>? DeviceMeasurementReceivedAsync;
     event Func<DeviceMessageEventArgs, Task>? DeviceMessageReceivedAsync;
     event Func<MqttApplicationMessageReceivedEventArgs, Task>? MqttMessageReceivedAsync;
     event Func<NodeSettingReceivedEventArgs, Task>? NodeSettingReceivedAsync;

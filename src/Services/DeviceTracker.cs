@@ -21,6 +21,8 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
     private readonly ILogger<AutoDiscovery> _discoveryLogger = loggerFactory.CreateLogger<AutoDiscovery>();
 
     // Coalescing work sets: a device heard by N nodes is marked N times but processed/located once per pass.
+    private readonly LocationBatches _batches = new(TimeProvider.System);
+    private void QueueProcess(string id) => _toProcess.Mark(id);
     private readonly DirtyDeviceSet _toProcess = new();
     private readonly DirtyDeviceSet _toLocate = new();
 
@@ -53,7 +55,7 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
         mqtt.MqttMessageMalformed += (s, e) => { tele.IncrementMalformedMessages(); };
 
         mqtt.PreviousDeviceDiscovered += (s, arg) => OnPreviousDeviceDiscovered(arg);
-        mqtt.DeviceMessageReceivedAsync += OnDeviceMessageReceivedAsync;
+        mqtt.DeviceMeasurementReceivedAsync += OnDeviceMessageReceivedAsync;
 
         // Handle device attributes to restore LastSeen values
         mqtt.DeviceAttributesReceivedAsync += async arg =>
@@ -82,7 +84,7 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
         var processTask = ProcessDevicesAsync(stoppingToken);
         var idleCheckTask = CheckIdleDevicesAsync(stoppingToken);
 
-        await Task.WhenAll(processTask, idleCheckTask);
+        await Task.WhenAll(processTask, idleCheckTask, CloseBatchesAsync(stoppingToken));
     }
 
     /// <summary>
@@ -210,7 +212,11 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
                     return d;
                 });
                 tele.UpdateDevicesCount(state.Devices.Count);
-                var moved = device.Nodes.GetOrAdd(arg.NodeId, f => new DeviceToNode(device, rx)).ReadMessage(arg.Payload);
+                var reading = device.Nodes.GetOrAdd(arg.NodeId, f => new DeviceToNode(device, rx));
+                var moved = reading.ReadMessage(arg.Payload);
+                if ((device.Track || device.Check) && !device.IsAnchored &&
+                    arg.Payload.HasUsableDistance)
+                    _batches.Add(device, reading.Snapshot(), QueueProcess);
                 if (moved) tele.IncrementMoved();
                 _toProcess.Mark(device.Id);
             }
@@ -222,6 +228,13 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
         return Task.CompletedTask;
     }
 
+    private async Task CloseBatchesAsync(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(10));
+        while (await timer.WaitForNextTickAsync(token))
+            _batches.Flush(QueueProcess);
+    }
+
     private async Task ProcessDevicesAsync(CancellationToken stoppingToken)
     {
         await foreach (var deviceId in _toProcess.ReadAllAsync(stoppingToken))
@@ -230,9 +243,15 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
             if (!state.Devices.TryGetValue(deviceId, out var device)) continue; // removed while pending
             var trackChanged = await CheckDeviceAsync(device);
             if (device.Track)
-                MarkForLocate(device.Id);
+            {
+                if (_batches.HasReady(device) || NeedsMaintenance(device))
+                    MarkForLocate(device.Id);
+            }
             else
+            {
+                while (_batches.TakeCurrent(device) != null) { }
                 globalEventDispatcher.OnDeviceChanged(device, trackChanged);
+            }
         }
     }
 
@@ -255,12 +274,15 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
         foreach (var device in state.Devices.Values)
         {
             if (device is { Track: true, Confidence: > 0 or null }
-                && (device.LastCalculated is null || now - device.LastCalculated.Value > device.Timeout))
+                && (device.BestScenario is { Current: false } || device.LastCalculated is null || now - device.LastCalculated.Value > device.Timeout))
             {
                 _toProcess.Mark(device.Id);
             }
         }
     }
+
+    private static bool NeedsMaintenance(Device device) => device.IsAnchored || device.BestScenario is { Current: false }
+        || !device.Nodes.Values.Any(n => n.Current);
 
     private async Task<bool> CheckDeviceAsync(Device device)
     {
@@ -329,12 +351,27 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
     /// Devices are looked up by id when dequeued; a device removed while pending is skipped.
     /// Throws <see cref="OperationCanceledException"/> when <paramref name="cancellationToken"/> is cancelled.
     /// </summary>
-    public async IAsyncEnumerable<Device> GetConsumingEnumerable([EnumeratorCancellation] CancellationToken cancellationToken)
+    public async IAsyncEnumerable<Device> GetConsumingEnumerable([EnumeratorCancellation] CancellationToken cancellationToken, Func<bool>? hasLease = null)
     {
         await foreach (var deviceId in _toLocate.ReadAllAsync(cancellationToken))
         {
-            if (state.Devices.TryGetValue(deviceId, out var device))
-                yield return device;
+            if (!state.Devices.TryGetValue(deviceId, out var device)) continue;
+            if (hasLease != null && !hasLease())
+            {
+                MarkForLocate(deviceId);
+                yield break;
+            }
+
+            var fresh = _batches.TakeCurrent(device);
+            if (_batches.HasReady(device)) MarkForLocate(deviceId);
+            if (fresh == null || fresh.Length < Math.Max(1, state.Config?.Filtering.MinReceivers ?? 1))
+            {
+                if (!NeedsMaintenance(device)) continue;
+                fresh = [];
+            }
+            device.BatchReadings = fresh;
+            try { yield return device; }
+            finally { device.BatchReadings = null; }
         }
     }
 

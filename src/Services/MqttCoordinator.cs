@@ -117,6 +117,7 @@ public class MqttCoordinator : IMqttCoordinator, IMqttEventSink, IDisposable
 
     public event Func<DeviceSettingsEventArgs, Task>? DeviceConfigReceivedAsync;
 
+    public event Func<DeviceMessageEventArgs, Task>? DeviceMeasurementReceivedAsync;
     public event Func<DeviceMessageEventArgs, Task>? DeviceMessageReceivedAsync;
     public event Func<MqttApplicationMessageReceivedEventArgs, Task>? MqttMessageReceivedAsync;
     public event Func<NodeSettingReceivedEventArgs, Task>? NodeSettingReceivedAsync;
@@ -131,7 +132,7 @@ public class MqttCoordinator : IMqttCoordinator, IMqttEventSink, IDisposable
 
     // The handlers raise the events above through this view, so the events stay declared on the facade.
     Func<DeviceSettingsEventArgs, Task>? IMqttEventSink.DeviceConfigReceived => DeviceConfigReceivedAsync;
-    Func<DeviceMessageEventArgs, Task>? IMqttEventSink.DeviceMessageReceived => DeviceMessageReceivedAsync;
+    Func<DeviceMessageEventArgs, Task>? IMqttEventSink.DeviceMessageReceived => DeviceMeasurementReceivedAsync + DeviceMessageReceivedAsync;
     Func<NodeSettingReceivedEventArgs, Task>? IMqttEventSink.NodeSettingReceived => NodeSettingReceivedAsync;
     Func<NodeTelemetryReceivedEventArgs, Task>? IMqttEventSink.NodeTelemetryReceived => NodeTelemetryReceivedAsync;
     Func<NodeTelemetryRemovedEventArgs, Task>? IMqttEventSink.NodeTelemetryRemoved => NodeTelemetryRemovedAsync;

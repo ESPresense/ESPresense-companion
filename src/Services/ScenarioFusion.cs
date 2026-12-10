@@ -22,12 +22,16 @@ public static class ScenarioFusion
     public static FusionResult Update(Device device, ConfigFiltering filtering, DateTime now)
     {
         device.LastCalculated = now;
-        var moved = device.Scenarios.AsParallel().Count(s => s.Locate());
+        bool batch = device.BatchReadings is { Length: > 0 };
+        var moved = device.Scenarios.AsParallel().Count(s => batch ? s.LocateBatch() : s.Locate());
+        bool usable(Scenario s) => s.Current && (!batch || s.Trace?.Outcome is LocatorOutcome.Solved or LocatorOutcome.Fallback);
 
         var kalmanSource = device.Scenarios
-            .Where(s => s.Current)
+            .Where(usable)
             .OrderByDescending(s => s.Confidence)
             .FirstOrDefault();
+
+        if (batch && kalmanSource == null) return new FusionResult(null, 0);
 
         if (kalmanSource != null)
             device.UpdateLocation(kalmanSource.Location);
@@ -37,7 +41,7 @@ public static class ScenarioFusion
 
         foreach (var scenario in device.Scenarios)
         {
-            if (!scenario.Current)
+            if (!usable(scenario))
             {
                 scenario.WeightedConfidence = 0;
                 continue;
@@ -69,7 +73,7 @@ public static class ScenarioFusion
         }
 
         var best = device.Scenarios
-            .Where(s => s.Current)
+            .Where(usable)
             .OrderByDescending(s => s.Probability)
             .ThenByDescending(s => s.Confidence)
             .ThenBy(s => device.Scenarios.IndexOf(s))

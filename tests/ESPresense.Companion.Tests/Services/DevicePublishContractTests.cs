@@ -162,6 +162,28 @@ public class DevicePublishContractTests
         Assert.That(h.On("espresense/companion/test:located/attributes"), Is.Empty);
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task BatchWithoutFix_PreservesRoomUntilItExpires(bool empty)
+    {
+        var h = new Harness("batch-expiry");
+        var device = h.Located(new Point3D(1, 1, 1), h.Floor, h.Room);
+        await h.Locator.ProcessDevice(device);
+        h.Sent.Clear();
+
+        // FixedLocator produces no successful batch trace. An empty batch is an expiry-only pass.
+        device.BatchReadings = empty ? [] : [new DeviceToNode(device, new Node("a", NodeSourceType.Config))];
+        await h.Locator.ProcessDevice(device);
+        Assert.That(h.Sent, Is.Empty);
+        h.Config.Timeout = 1;
+        device.BestScenario!.LastHit = DateTime.UtcNow.AddMinutes(-1);
+        await h.Locator.ProcessDevice(device);
+        await h.Locator.ProcessDevice(device);
+        Assert.That(device.BestScenario, Is.Null);
+        Assert.That(h.On("espresense/companion/test:located"), Is.EqualTo(new[] { "not_home" }));
+        Assert.That(h.On("espresense/companion/test:located/attributes"), Is.Empty);
+    }
+
     [Test]
     public async Task Located_NothingMovedAndStateUnchanged_PublishesNothing()
     {
