@@ -84,7 +84,11 @@ public class FilteringSettings
 public class CalibrationSettings
 {
     public int? RxRefRssi { get; set; }
-    /// <summary>Receiver adjustment in the subtracted convention: rssi = raw - RxAdjRssi.</summary>
+    /// <summary>
+    /// Receiver adjustment in the subtracted convention: rssi = raw - RxAdjRssi. Kept under this name for the
+    /// API, saved state and pre-v5 nodes; what firmware v5 and the UI call the Receiver offset is its negation.
+    /// </summary>
+    [System.ComponentModel.Description("Subtracted from every raw reading (rssi = raw - rxAdjRssi). Firmware v5's Receiver offset (rx_offset_rssi), which is added, is its negation: a Receiver offset of +3 is rxAdjRssi -3.")]
     public int? RxAdjRssi { get; set; }
     /// <summary>
     /// The node reported rx_offset_rssi (v5 firmware, added: rssi = raw + offset). RxAdjRssi then holds

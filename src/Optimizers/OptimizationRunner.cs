@@ -357,8 +357,9 @@ internal class OptimizationRunner : BackgroundService
     {
         foreach (var (id, result) in chosenResults.Nodes)
         {
-            _logger.LogInformation("Applied {NodeId,-20}: Absorption={Absorption:0.00}, RxAdj={RxAdj:00}, TxAdj={TxAdj:00}, Error={Error}",
-                id, result.Absorption, result.RxAdjRssi, result.TxRefRssi, result.Error);
+            // Logged as the firmware v5 receiver offset (added to every reading), the negation of RxAdjRssi.
+            _logger.LogInformation("Applied {NodeId,-20}: Absorption={Absorption:0.00}, RxOffset={RxOffset:00}, TxRef={TxRef:00}, Error={Error}",
+                id, result.Absorption, -result.RxAdjRssi, result.TxRefRssi, result.Error);
 
             var nodeSettings = _nsd.Get(id);
             if (result.Absorption != null) nodeSettings.Calibration.Absorption = result.Absorption;
@@ -530,9 +531,10 @@ internal class OptimizationRunner : BackgroundService
     }
 
     /// <summary>
-    /// "absorption=3.10 (was 2.95), rx_adj=3 (was -4), tx_ref=-61 (was unset, scored as -59), error=4.20", leaving out
+    /// "absorption=3.10 (was 2.95), rx_offset=-3 (was 4), tx_ref=-61 (was unset, scored as -59), error=4.20", leaving out
     /// values not proposed. An unset incumbent value is shown with the default <see cref="OptimizationResults"/>
-    /// scores it with, labelled as such so it is not mistaken for a setting the node reported.
+    /// scores it with, labelled as such so it is not mistaken for a setting the node reported. rxAdj is shown as the
+    /// firmware v5 receiver offset (rx_offset_rssi, added to every reading): the negation of RxAdjRssi.
     /// </summary>
     internal static string DescribeProposal(OptimizerNodeProposal proposed, CalibrationSettings current)
     {
@@ -542,7 +544,7 @@ internal class OptimizationRunner : BackgroundService
         static string Was(double? v, double scoredAs, string format) => v is { } d ? $"was {F(d, format)}" : $"was unset, scored as {F(scoredAs, format)}";
         var parts = new List<string>();
         if (proposed.Absorption is { } a) parts.Add($"absorption={F(a, "0.00")} ({Was(current.Absorption, OptimizationResults.DefaultAbsorption, "0.00")})");
-        if (proposed.RxAdjRssi is { } r) parts.Add($"rx_adj={F(r, "0")} ({Was(current.RxAdjRssi, OptimizationResults.DefaultRxAdjRssi, "0")})");
+        if (proposed.RxAdjRssi is { } r) parts.Add($"rx_offset={F(-r, "0")} ({Was(-current.RxAdjRssi, -OptimizationResults.DefaultRxAdjRssi, "0")})");
         if (proposed.TxRefRssi is { } t) parts.Add($"tx_ref={F(t, "0")} ({Was(current.TxRefRssi, OptimizationResults.DefaultTxRefRssi, "0")})");
         if (proposed.Error is { } e) parts.Add($"error={F(e, "0.00")}");
         return parts.Count > 0 ? string.Join(", ", parts) : "no values";

@@ -54,6 +54,8 @@ optimization:
   limits:
     absorption_min: 2.5
     absorption_max: 3.5
+    # rx_adj_rssi limits use the older subtracted convention: the Receiver offset (firmware v5's
+    # rx_offset_rssi, added to every reading) is its negation, so -5..25 allows an offset of -25..+5 dB.
     rx_adj_rssi_min: -5
     rx_adj_rssi_max: 25
     tx_ref_rssi_min: -80
