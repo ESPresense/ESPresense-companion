@@ -119,7 +119,7 @@ export async function mockApi(page: Page, options: MockApiOptions = {}) {
 			scanning: { forgetAfterMs: null },
 			counting: { idPrefixes: null, minDistance: null, maxDistance: null, minMs: null },
 			filtering: { includeIds: null, excludeIds: null, maxDistance: null, skipDistance: null, skipMs: null },
-			calibration: { absorption: null, rxRefRssi: null, rxAdjRssi: null, txRefRssi: null }
+			calibration: { absorption: null, rxRefRssi: null, rxOffsetRssi: null, txRefRssi: null }
 		},
 		details: []
 	};

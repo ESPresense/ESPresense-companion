@@ -6,12 +6,6 @@
 	}
 
 	let { settings = $bindable() }: Props = $props();
-
-	// The API keeps rxAdjRssi in the older subtracted convention (rssi = raw - rxAdjRssi). The field shows
-	// firmware v5's Receiver offset (rx_offset_rssi), which is added to every reading: its negation.
-	const negate = (v: number | null | undefined): number | null => (v == null || Number.isNaN(v) ? null : v === 0 ? 0 : -v);
-	const getReceiverOffset = () => negate(settings.calibration.rxAdjRssi);
-	const setReceiverOffset = (v: number | null) => (settings.calibration.rxAdjRssi = negate(v));
 </script>
 
 {#if settings}
@@ -30,7 +24,7 @@
 		</label>
 		<label class="label">
 			<span class="text-surface-800-200">Receiver offset (dB)</span>
-			<input class="input" type="number" bind:value={getReceiverOffset, setReceiverOffset} />
+			<input class="input" type="number" bind:value={settings.calibration.rxOffsetRssi} />
 			<span class="text-xs text-surface-600-400">Added to every RSSI reading this node receives. 0 is the default.</span>
 		</label>
 		<label class="label">

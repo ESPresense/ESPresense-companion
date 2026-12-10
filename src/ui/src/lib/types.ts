@@ -117,7 +117,7 @@ export type NodeSetting = {
 	calibration: {
 		absorption: number | null;
 		rxRefRssi: number | null;
-		rxAdjRssi: number | null;
+		rxOffsetRssi: number | null;
 		txRefRssi: number | null;
 	};
 };
@@ -206,7 +206,7 @@ export interface NodeCalibrationMatrix {
 	[txName: string]: {
 		[rxName: string]: {
 			tx_ref_rssi?: number;
-			rx_adj_rssi?: number;
+			rx_offset_rssi?: number;
 			absorption?: number;
 			mapDistance: number;
 			distance: number;

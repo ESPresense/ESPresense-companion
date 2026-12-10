@@ -36,15 +36,15 @@ public class OptimizationResults
 
     /// <summary>What a node with no absorption setting is scored with (firmware DEFAULT_ABSORPTION).</summary>
     internal const double DefaultAbsorption = 2.7;
-    /// <summary>What a receiver with no rxAdj setting is scored with.</summary>
-    internal const double DefaultRxAdjRssi = 0;
+    /// <summary>What a receiver with no rxOffset setting is scored with.</summary>
+    internal const double DefaultRxOffsetRssi = 0;
     /// <summary>What a node transmitter with no txRef setting is scored with (firmware DEFAULT_TX_REF_RSSI).</summary>
     internal const double DefaultTxRefRssi = -59;
 
     public Dictionary<string, ProposedValues> Nodes { get; set; } = new();
 
     /// <summary>
-    /// Rounds the proposal to the precision that is actually applied (absorption to 2 decimals, rxAdj and txRef
+    /// Rounds the proposal to the precision that is actually applied (absorption to 2 decimals, rxOffset and txRef
     /// to whole dB, matching <see cref="NodeSettingsStore"/>), so a proposal is scored as the value the node
     /// will really get rather than a fractional one that is never applied.
     /// </summary>
@@ -55,7 +55,7 @@ public class OptimizationResults
             pair => new ProposedValues
             {
                 Absorption = pair.Value.Absorption is { } absorption ? Math.Round(absorption, 2) : null,
-                RxAdjRssi = pair.Value.RxAdjRssi is { } rxAdjRssi ? Math.Round(rxAdjRssi) : null,
+                RxOffsetRssi = pair.Value.RxOffsetRssi is { } rxOffsetRssi ? Math.Round(rxOffsetRssi) : null,
                 TxRefRssi = pair.Value.TxRefRssi is { } txRefRssi ? Math.Round(txRefRssi) : null,
                 Error = pair.Value.Error
             })
@@ -65,7 +65,7 @@ public class OptimizationResults
     /// Scores this proposal against <paramref name="oss"/>. With <paramref name="deviceFrame"/> the
     /// proposed txRef values are ignored in favour of the transmitters' current ones: that is how a
     /// device is ranged (with its own rssi@1m, which no optimizer touches), so it is the frame in
-    /// which rxAdj has to be right in absolute terms. Node-to-node data cannot tell "every
+    /// which rxOffset has to be right in absolute terms. Node-to-node data cannot tell "every
     /// transmitter k dB hot" from "every receiver k dB hot"; scoring in both frames can.
     /// Anchored devices are scored with their rssi@1m (<see cref="Measure.HeldTxRef"/>) in both frames,
     /// as the optimizers fit them.
@@ -105,7 +105,7 @@ public class OptimizationResults
 
     /// <summary>
     /// The RSSI this proposal predicts for each usable measure in <paramref name="oss"/>, next to the RSSI it
-    /// would have been measured at with the proposed rxAdj. <see cref="Evaluate(List{OptimizationSnapshot}, Func{string, NodeSettings}, bool)"/>
+    /// would have been measured at with the proposed rxOffset. <see cref="Evaluate(List{OptimizationSnapshot}, Func{string, NodeSettings}, bool)"/>
     /// scores exactly these pairs; the optimizer diagnostics report their residuals (measured minus predicted) per node.
     /// </summary>
     internal IEnumerable<PredictedMeasure> Predict(IEnumerable<OptimizationSnapshot> oss, Func<string, NodeSettings> getSettings, bool deviceFrame = false)
@@ -131,13 +131,13 @@ public class OptimizationResults
                 if (mapDistance <= 0 || double.IsNaN(mapDistance) || double.IsInfinity(mapDistance))
                     continue;
 
-                double rxAdjRssi = rxPv?.RxAdjRssi ?? rx.Calibration.RxAdjRssi ?? DefaultRxAdjRssi;
+                double rxOffsetRssi = rxPv?.RxOffsetRssi ?? rx.Calibration.RxOffsetRssi ?? DefaultRxOffsetRssi;
                 // An anchored device is ranged with its own rssi@1m in either frame; nothing proposes or stores a txRef for it.
                 double txRefRssi = m.HeldTxRef ?? (deviceFrame ? null : txPv?.TxRefRssi) ?? tx.Calibration.TxRefRssi ?? DefaultTxRefRssi;
                 double pathLossExponent = rxPv?.Absorption ?? rx.Calibration.Absorption ?? DefaultAbsorption;
 
                 double predictedRssi = txRefRssi - 10 * pathLossExponent * Math.Log10(mapDistance);
-                double measuredRssi = m.GetAdjustedRssi(rxAdjRssi);
+                double measuredRssi = m.GetAdjustedRssi(rxOffsetRssi);
 
                 yield return new PredictedMeasure(m, predictedRssi, measuredRssi, mapDistance, txRefRssi, pathLossExponent);
             }

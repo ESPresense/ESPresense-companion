@@ -48,7 +48,7 @@ public class WireFormatTests
         Scanning = { ForgetAfterMs = 150000 },
         Counting = { IdPrefixes = "phone:", MinDistance = 0, MaxDistance = 2.0 },
         Filtering = { IncludeIds = "a b", SkipDistance = 0.5, SkipMs = 5000 },
-        Calibration = { RxAdjRssi = -3, Absorption = 2.7, TxRefRssi = -59 }
+        Calibration = { RxOffsetRssi = -3, Absorption = 2.7, TxRefRssi = -59 }
     };
 
     private static ConfigMqtt SampleMqtt() => new()
@@ -83,7 +83,7 @@ public class WireFormatTests
     public void Rest_NodeSettings()
     {
         Assert.That(JsonSerializer.Serialize(SampleNodeSettings(), Rest), Is.EqualTo(
-            """{"id":"test-node-1","name":"Test Node","updating":{"autoUpdate":true,"prerelease":false},"scanning":{"forgetAfterMs":150000},"counting":{"idPrefixes":"phone:","minDistance":0,"maxDistance":2,"minMs":null},"filtering":{"includeIds":"a b","excludeIds":null,"maxDistance":null,"skipDistance":0.5,"skipMs":5000},"calibration":{"rxRefRssi":null,"rxAdjRssi":-3,"usesRxOffset":false,"absorption":2.7,"txRefRssi":-59}}"""));
+            """{"id":"test-node-1","name":"Test Node","updating":{"autoUpdate":true,"prerelease":false},"scanning":{"forgetAfterMs":150000},"counting":{"idPrefixes":"phone:","minDistance":0,"maxDistance":2,"minMs":null},"filtering":{"includeIds":"a b","excludeIds":null,"maxDistance":null,"skipDistance":0.5,"skipMs":5000},"calibration":{"rxRefRssi":null,"rxOffsetRssi":-3,"usesRxOffset":false,"absorption":2.7,"txRefRssi":-59}}"""));
     }
 
     [Test]
@@ -167,7 +167,7 @@ public class WireFormatTests
             Assert.That(await sut.GetTelemetryTool(), Is.EqualTo(
                 """{"ip":"192.0.2.10","messages":1,"devices":0,"tracked":0,"skipped":0,"malformed":0,"moved":0}"""));
             Assert.That(await sut.GetNodeSettingsTool("test-node-1"), Is.EqualTo(
-                """{"id":"test-node-1","name":null,"updating":{"autoUpdate":null,"prerelease":null},"scanning":{"forgetAfterMs":null},"counting":{"idPrefixes":null,"minDistance":null,"maxDistance":null,"minMs":null},"filtering":{"includeIds":null,"excludeIds":null,"maxDistance":null,"skipDistance":null,"skipMs":null},"calibration":{"rxRefRssi":null,"rxAdjRssi":null,"usesRxOffset":false,"absorption":null,"txRefRssi":null}}"""));
+                """{"id":"test-node-1","name":null,"updating":{"autoUpdate":null,"prerelease":null},"scanning":{"forgetAfterMs":null},"counting":{"idPrefixes":null,"minDistance":null,"maxDistance":null,"minMs":null},"filtering":{"includeIds":null,"excludeIds":null,"maxDistance":null,"skipDistance":null,"skipMs":null},"calibration":{"rxRefRssi":null,"rxOffsetRssi":null,"usesRxOffset":false,"absorption":null,"txRefRssi":null}}"""));
 
             configLoader.Dispose();
         }

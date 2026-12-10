@@ -165,7 +165,7 @@
 					scanning: { forgetAfterMs: null },
 					counting: { idPrefixes: null, minDistance: null, maxDistance: null, minMs: null },
 					filtering: { includeIds: null, excludeIds: null, maxDistance: null, skipDistance: null, skipMs: null },
-					calibration: { rxRefRssi: null, rxAdjRssi: null, absorption: null, txRefRssi: null }
+					calibration: { rxRefRssi: null, rxOffsetRssi: null, absorption: null, txRefRssi: null }
 				};
 				nodeSettingsDetails.settings = defaultSettings;
 				console.warn(`Node settings for ${row.id} not found in API response, using defaults.`);

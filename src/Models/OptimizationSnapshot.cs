@@ -68,7 +68,7 @@ public class Measure
     public OptNode Tx { get; set; }
 
     public double Rssi { get; set; }
-    public double? RssiRxAdj { get; set; }
+    public double? RssiRxOffset { get; set; }
     public double? RssiVar { get; set; }
     public double RefRssi { get; set; }
 
@@ -81,8 +81,8 @@ public class Measure
     /// calibration: a configured rssi@1m, or an iBeacon/Eddystone measured power. Otherwise the firmware
     /// derives it as the receiving node's ref_rssi plus the TX power the device advertises, or a fixed guess
     /// at it, so it carries that node's ref_rssi and any error in the guess. Holding it is still exactly
-    /// how the device is ranged, so rxAdj is placed right for that device as the node reports it; but an
-    /// error in that guess then lands in the receiver's rxAdj rather than being something the fit can overrule.
+    /// how the device is ranged, so rxOffset is placed right for that device as the node reports it; but an
+    /// error in that guess then lands in the receiver's rxOffset rather than being something the fit can overrule.
     /// </summary>
     internal double? HeldTxRef => Tx?.IsAnchor == true && HasUsableRefRssi ? RefRssi : null;
 
@@ -99,8 +99,8 @@ public class Measure
     public double Distance { get; set; }
     public double? DistVar { get; set; }
 
-    internal double GetAdjustedRssi(double? newRxAdjRssi)
+    internal double GetAdjustedRssi(double? newRxOffsetRssi)
     {
-        return newRxAdjRssi == null || RssiRxAdj == null ? Rssi : Rssi + RssiRxAdj.Value - newRxAdjRssi.Value;
+        return newRxOffsetRssi == null || RssiRxOffset == null ? Rssi : Rssi - RssiRxOffset.Value + newRxOffsetRssi.Value;
     }
 }

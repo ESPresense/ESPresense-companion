@@ -45,14 +45,14 @@ public class OptimizationResultsTests
         {
             Nodes = new Dictionary<string, ProposedValues>
             {
-                ["node"] = new() { Absorption = 2.746, RxAdjRssi = 1.6, TxRefRssi = -59.6 }
+                ["node"] = new() { Absorption = 2.746, RxOffsetRssi = 1.6, TxRefRssi = -59.6 }
             }
         };
 
         var quantized = results.QuantizeForApplication().Nodes["node"];
 
         Assert.That(quantized.Absorption, Is.EqualTo(2.75));
-        Assert.That(quantized.RxAdjRssi, Is.EqualTo(2));
+        Assert.That(quantized.RxOffsetRssi, Is.EqualTo(2));
         Assert.That(quantized.TxRefRssi, Is.EqualTo(-60));
     }
 
