@@ -44,6 +44,10 @@ device_retention: 30d
 
 optimization:
   enabled: true
+  # Exact node or anchored-device IDs to leave out of fitting and validation, in both transmitter and
+  # receiver roles. Their positions, tracking and raw calibration diagnostics remain available.
+  # The "Use for calibration" switch on node/device pages edits this list. Re-enable to collect fresh data.
+  exclude: [] # e.g. ["sensor:inside-metal-enclosure", "old-node-name"]
   sample_interval_secs: 30        # How often a measurement snapshot is taken (default: 30)
   training_window_mins: 60        # Rolling history kept for training and validation (default: 30)
   optimization_interval_secs: 900 # How often proposals are evaluated and possibly applied (default: 900)

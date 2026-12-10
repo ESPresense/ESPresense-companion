@@ -168,6 +168,8 @@ namespace ESPresense.Models
     public partial class ConfigOptimization
     {
         [YamlMember(Alias = "enabled")] public bool Enabled { get; set; } = false;
+        /// <summary>Exact node or anchored-device ids excluded from automatic calibration in either role.</summary>
+        [YamlMember(Alias = "exclude")] public string[] Exclude { get; set; } = Array.Empty<string>();
         [YamlMember(Alias = "optimizer")] public string Optimizer { get; set; } = "per_node_absorption"; // The only mode; the removed legacy and global_absorption modes fall back to it
         [YamlMember(Alias = "sample_interval_secs", DefaultValuesHandling = DefaultValuesHandling.OmitNull)] public int? SampleIntervalSecs { get; set; }
         [YamlMember(Alias = "training_window_mins", DefaultValuesHandling = DefaultValuesHandling.OmitNull)] public int? TrainingWindowMins { get; set; }

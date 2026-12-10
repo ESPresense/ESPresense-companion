@@ -151,6 +151,7 @@ namespace ESPresense.Models
             return new ConfigOptimization
             {
                 Enabled = Enabled,
+                Exclude = Exclude?.ToArray() ?? Array.Empty<string>(),
                 Optimizer = Optimizer,
                 SampleIntervalSecs = SampleIntervalSecs,
                 TrainingWindowMins = TrainingWindowMins,

@@ -13,6 +13,7 @@ public class ConfigLoader : BackgroundService
     private readonly ILogger<ConfigLoader> _logger;
     private readonly string _configPath;
     private readonly SemaphoreSlim _loadLock = new(1, 1);
+    private readonly SemaphoreSlim _optimizationUpdateLock = new(1, 1);
     private readonly TaskCompletionSource<Config> _firstLoad = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private DateTime _lastModified;
 
@@ -177,6 +178,22 @@ public class ConfigLoader : BackgroundService
     private readonly ISerializer _serializer = new SerializerBuilder()
         .WithNamingConvention(UnderscoredNamingConvention.Instance)
         .Build();
+
+    /// <summary>Serializes optimization edits so independent switches cannot overwrite each other's changes.</summary>
+    public async Task UpdateOptimizationAsync(Action<ConfigOptimization> update)
+    {
+        await _optimizationUpdateLock.WaitAsync();
+        try
+        {
+            var optimization = (Config ?? throw new InvalidOperationException("Config not loaded")).Optimization.Clone();
+            update(optimization);
+            await SaveSectionAsync("optimization", optimization);
+        }
+        finally
+        {
+            _optimizationUpdateLock.Release();
+        }
+    }
 
     public async Task SaveSectionAsync(string sectionName, object value)
     {

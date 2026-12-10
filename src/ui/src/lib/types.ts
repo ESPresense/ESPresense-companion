@@ -79,6 +79,7 @@ export interface Config {
 	gps?: ConfigGps | null;
 	map: MapConfig;
 	history?: ConfigHistory | null;
+	optimization?: { exclude?: string[] };
 }
 
 // Mirrors ConfigHistory in src/Models/Config.cs
@@ -268,6 +269,8 @@ export interface CalibrationResponse {
 	bestR?: number;
 	optimizerState?: OptimizerState;
 	anchored?: string[];
+	/** Display names of transmitters or receivers excluded from automatic calibration. */
+	excluded?: string[];
 }
 
 /**

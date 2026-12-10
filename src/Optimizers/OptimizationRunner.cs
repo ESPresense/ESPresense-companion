@@ -22,6 +22,8 @@ internal class OptimizationRunner : BackgroundService
     private string? _lastOptimizerMode;
     private double _previousBestCorr = double.NaN;
     private double _previousBestRmse = double.NaN;
+    private HashSet<string> _calibrationExclusions = new(StringComparer.OrdinalIgnoreCase);
+    private long _calibrationPolicyVersion;
 
     /// <summary>The measurement history the optimizers train and validate on.</summary>
     internal OptimizationSnapshotStore Snapshots { get; } = new();
@@ -38,6 +40,20 @@ internal class OptimizationRunner : BackgroundService
 
         _cfg.ConfigChanged += (_, config) =>
         {
+            var excluded = CalibrationExclusions.From(config?.Optimization);
+            if (!_calibrationExclusions.SetEquals(excluded))
+            {
+                _calibrationExclusions = excluded;
+                Interlocked.Increment(ref _calibrationPolicyVersion);
+                Snapshots.Exclude(excluded);
+                LastCycle = null;
+                _state.OptimizerState.TrainingSamples = 0;
+                _state.OptimizerState.ValidationSamples = 0;
+                _state.OptimizerState.BestR = null;
+                _state.OptimizerState.BestRMSE = null;
+                _state.OptimizerState.LastOutcome = "Calibration exclusions changed; excluded links were removed from the training history.";
+                UpdateSampleCounts();
+            }
             var optimizerMode = NormalizeMode(config?.Optimization?.Optimizer);
             lock (_optimizersLock)
             {
@@ -50,6 +66,8 @@ internal class OptimizationRunner : BackgroundService
         };
 
         var initialMode = NormalizeMode(_cfg.Config?.Optimization?.Optimizer);
+        _calibrationExclusions = CalibrationExclusions.From(_cfg.Config?.Optimization);
+        Snapshots.Exclude(_calibrationExclusions);
         _optimizers = BuildOptimizers(initialMode);
         _lastOptimizerMode = initialMode;
     }
@@ -294,8 +312,20 @@ internal class OptimizationRunner : BackgroundService
     /// </summary>
     internal async Task RunCycleAsync(OptimizationSnapshot os, IReadOnlyList<OptimizationSnapshot> oss, ConfigOptimization optimization, IList<IOptimizer> optimizers)
     {
+        var policyVersion = Volatile.Read(ref _calibrationPolicyVersion);
+        var excluded = CalibrationExclusions.From(optimization);
+        bool PolicyUnchanged() => policyVersion == Volatile.Read(ref _calibrationPolicyVersion) &&
+                                  excluded.SetEquals(CalibrationExclusions.From(_state.Config?.Optimization));
+
         // The decision is made without access to the store's writers; only the selected proposal is applied below.
         var cycle = OptimizationCycle.Evaluate(os, oss, optimization, optimizers, _nsd.Get, dryRun: false, DateTime.UtcNow);
+        if (!PolicyUnchanged())
+        {
+            var skipped = cycle.WithApplication(false, "Skipped applying: calibration exclusions changed while the proposal was being fitted.");
+            LastCycle = skipped;
+            _state.OptimizerState.LastOutcome = skipped.Report.Outcome;
+            return;
+        }
         LastCycle = cycle;
         var report = cycle.Report;
 
@@ -336,7 +366,14 @@ internal class OptimizationRunner : BackgroundService
         var written = 0;
         try
         {
-            await ApplyAsync(chosenResults, optimization, () => written++);
+            if (!await ApplyAsync(chosenResults, optimization, PolicyUnchanged, () => written++))
+            {
+                var stopped = cycle.WithApplication(false,
+                    $"Stopped applying: calibration exclusions changed; {written} of {chosenResults.Nodes.Count} nodes written.");
+                LastCycle = stopped;
+                _state.OptimizerState.LastOutcome = stopped.Report.Outcome;
+                return;
+            }
         }
         catch (Exception ex)
         {
@@ -353,10 +390,11 @@ internal class OptimizationRunner : BackgroundService
         _state.OptimizerState.LastOutcome = applied.Report.Outcome;
     }
 
-    private async Task ApplyAsync(OptimizationResults chosenResults, ConfigOptimization optimization, Action nodeWritten)
+    private async Task<bool> ApplyAsync(OptimizationResults chosenResults, ConfigOptimization optimization, Func<bool> canApply, Action nodeWritten)
     {
         foreach (var (id, result) in chosenResults.Nodes)
         {
+            if (!canApply()) return false;
             _logger.LogInformation("Applied {NodeId,-20}: Absorption={Absorption:0.00}, RxOffset={RxOffset:00}, TxRef={TxRef:00}, Error={Error}",
                 id, result.Absorption, result.RxOffsetRssi, result.TxRefRssi, result.Error);
 
@@ -377,6 +415,7 @@ internal class OptimizationRunner : BackgroundService
             await _nsd.Set(id, nodeSettings);
             nodeWritten();
         }
+        return canApply();
     }
 
     private void LogDecision(OptimizerProposalReport p, double bestScore, IReadOnlyDictionary<string, NodeSettings> incumbent)
@@ -469,42 +508,45 @@ internal class OptimizationRunner : BackgroundService
     /// <param name="optimizer">Run only the optimizer with this name (case-insensitive), or the configured set when null.</param>
     internal async Task<OptimizationCycleResult> DryRunAsync(string? optimizer, CancellationToken cancellationToken = default)
     {
-        var optimization = _state.Config?.Optimization ?? new ConfigOptimization();
-
-        IList<IOptimizer> optimizers;
-        if (string.IsNullOrWhiteSpace(optimizer))
-        {
-            optimizers = CreateOptimizers();
-        }
-        else
-        {
-            var match = CreateOptimizers().FirstOrDefault(o => string.Equals(o.Name, optimizer.Trim(), StringComparison.OrdinalIgnoreCase));
-            if (match == null)
-                throw new UnknownOptimizerException($"Unknown optimizer '{optimizer}'. Known: {string.Join(", ", KnownOptimizerNames)}.");
-            optimizers = new List<IOptimizer> { match };
-        }
-
-        var snapshots = Snapshots.ToArray();
-        if (!OptimizationDataSplit.TryCreate(snapshots, optimization.EffectiveValidationFraction, out var split) || split == null)
-            throw new OptimizerUnavailableException(
-                $"The history holds {snapshots.Length} snapshots; a cycle needs at least {OptimizationDataSplit.MinimumSnapshots} to split into training and validation." +
-                (WhyNoSampling() is { } why ? " " + why : ""));
-
-        var notes = new List<string>();
-        if (!optimization.Enabled)
-            notes.Add("Optimization is disabled (optimization.enabled): no live cycle runs, so nothing would be applied.");
-        if (!HasSufficientHistory(snapshots, optimization))
-            notes.Add($"The history spans less than {MinimumHistoryFraction:P0} of the {optimization.EffectiveTrainingWindowMins}-minute training window; a scheduled cycle would not run on it yet.");
-        if (string.IsNullOrWhiteSpace(optimizer) && ConfiguredMode != Mode)
-            notes.Add(RemovedModes.Contains(ConfiguredMode)
-                ? $"The configured optimizer mode '{ConfiguredMode}' has been removed, so {DefaultMode} runs."
-                : $"The configured optimizer mode '{ConfiguredMode}' is not {DefaultMode}, the only mode, so {DefaultMode} runs.");
-        var note = notes.Count > 0 ? string.Join(" ", notes) : null;
-
         await _dryRunGate.WaitAsync(cancellationToken);
         try
         {
+            var optimization = _state.Config?.Optimization ?? new ConfigOptimization();
+            var policyVersion = Volatile.Read(ref _calibrationPolicyVersion);
+
+            IList<IOptimizer> optimizers;
+            if (string.IsNullOrWhiteSpace(optimizer))
+            {
+                optimizers = CreateOptimizers();
+            }
+            else
+            {
+                var match = CreateOptimizers().FirstOrDefault(o => string.Equals(o.Name, optimizer.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (match == null)
+                    throw new UnknownOptimizerException($"Unknown optimizer '{optimizer}'. Known: {string.Join(", ", KnownOptimizerNames)}.");
+                optimizers = new List<IOptimizer> { match };
+            }
+
+            var snapshots = Snapshots.ToArray();
+            if (!OptimizationDataSplit.TryCreate(snapshots, optimization.EffectiveValidationFraction, out var split) || split == null)
+                throw new OptimizerUnavailableException(
+                    $"The history holds {snapshots.Length} snapshots; a cycle needs at least {OptimizationDataSplit.MinimumSnapshots} to split into training and validation." +
+                    (WhyNoSampling() is { } why ? " " + why : ""));
+
+            var notes = new List<string>();
+            if (!optimization.Enabled)
+                notes.Add("Optimization is disabled (optimization.enabled): no live cycle runs, so nothing would be applied.");
+            if (!HasSufficientHistory(snapshots, optimization))
+                notes.Add($"The history spans less than {MinimumHistoryFraction:P0} of the {optimization.EffectiveTrainingWindowMins}-minute training window; a scheduled cycle would not run on it yet.");
+            if (string.IsNullOrWhiteSpace(optimizer) && ConfiguredMode != Mode)
+                notes.Add(RemovedModes.Contains(ConfiguredMode)
+                    ? $"The configured optimizer mode '{ConfiguredMode}' has been removed, so {DefaultMode} runs."
+                    : $"The configured optimizer mode '{ConfiguredMode}' is not {DefaultMode}, the only mode, so {DefaultMode} runs.");
+            var note = notes.Count > 0 ? string.Join(" ", notes) : null;
             var result = await Task.Run(() => OptimizationCycle.Evaluate(split.Training, split.Validation, optimization, optimizers, _nsd.Get, dryRun: true, DateTime.UtcNow), cancellationToken);
+            if (policyVersion != Volatile.Read(ref _calibrationPolicyVersion) ||
+                !CalibrationExclusions.From(optimization).SetEquals(CalibrationExclusions.From(_state.Config?.Optimization)))
+                throw new OptimizerUnavailableException("Calibration exclusions changed during the dry run; run it again with the current sources.");
             return note == null ? result : result with { Report = result.Report with { Note = note } };
         }
         finally
