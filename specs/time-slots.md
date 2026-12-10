@@ -2,11 +2,11 @@
 
 When someone walks through a doorway, the first report from the kitchen can reach Companion while the latest hall reading still describes the approach. For a device using time slots, Companion collects measurements for the same opportunity before estimating a position. Regular slots provide a predictable tracking cadence. An early opportunity can yield an intermediate fix when enough receivers report fresh observations.
 
-The producer contract specifies the shared schedule and the meaning of the capture times. [Firmware time-slot specification](https://github.com/ESPresense/ESPresense/pull/2712)
+Use the firmware definition of the regular period `P`, subdivision count `D`, ID-derived phase and UTC boundaries. For example, `watch:alice` with `P = 5000 ms` and `D = 2` has regular boundaries at 1.560 s and 6.560 s and an early opportunity at 4.060 s. [Firmware time-slot specification](https://github.com/ESPresense/ESPresense/pull/2712)
 
 ## Which observations belong together
 
-Group reports by resolved device ID, active schedule, slot kind (regular or early), and UTC slot boundary. Take the scheduled boundary from the report. Use MQTT receipt time to enforce the delivery deadline and BLE capture time to assess freshness.
+Group reports by resolved device ID, active schedule (`P` and `D`), slot kind (regular or early), and UTC slot boundary. Take the scheduled boundary from the report. Use MQTT receipt time to enforce the delivery deadline and BLE capture time to assess freshness.
 
 For a boundary `T`, the interval for a regular report is `[T − regular period, T)`. For an early report it is the shared subdivision ending at `T`. A capture at exactly `T` belongs to the next interval. Accept a report for locating only when all of these conditions hold.
 
