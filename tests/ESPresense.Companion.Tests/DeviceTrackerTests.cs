@@ -201,6 +201,34 @@ public class DeviceTrackerTests
         Assert.That(_deviceTracker.PendingProcessCount, Is.EqualTo(1), "five messages coalesce into a single pending entry");
     }
 
+    [Test]
+    public async Task LiveBatchExcludesACachedReceiverAndStaysFrozenWhileConsumed()
+    {
+        var d = new Device("phone", null, TimeSpan.FromSeconds(30)) { Track = true };
+        _state.Devices[d.Id] = d;
+        var n = new Node("new", NodeSourceType.Config);
+        n.Update(new Config(), new ConfigNode { Id = n.Id, Point = [0, 0, 0] }, []);
+        _state.Nodes[n.Id] = n;
+        d.Nodes["old"] = new DeviceToNode(d, new Node("old", NodeSourceType.Config))
+            { LastHit = DateTime.UtcNow, Distance = 9 };
+        await _deviceTracker.StartAsync(CancellationToken.None);
+        try
+        {
+            var message = new DeviceMessageEventArgs { DeviceId = d.Id, NodeId = n.Id,
+                Payload = new DeviceMessage { Distance = 2 } };
+            await _deviceTracker.OnDeviceMessageReceivedAsync(message);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await using var results = _deviceTracker.GetConsumingEnumerable(timeout.Token).GetAsyncEnumerator();
+            Assert.That(await results.MoveNextAsync(), Is.True);
+            message.Payload.Distance = 4;
+            await _deviceTracker.OnDeviceMessageReceivedAsync(message);
+            Assert.That(results.Current.CurrentReadings().Select(r => r.Distance), Is.EqualTo(new[] { 2d }));
+            Assert.That(await results.MoveNextAsync(), Is.True);
+            Assert.That(results.Current.CurrentReadings().Select(r => r.Distance), Is.EqualTo(new[] { 4d }));
+        }
+        finally { await _deviceTracker.StopAsync(CancellationToken.None); }
+    }
+
     // ---------------------------------------------------------------------
     // Discovery create / delete
     // ---------------------------------------------------------------------

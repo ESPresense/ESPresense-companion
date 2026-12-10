@@ -357,6 +357,9 @@ namespace ESPresense.Models
 
     public partial class ConfigFiltering
     {
+        [YamlMember(Alias = "min_receivers")]
+        public int MinReceivers { get; set; } = 1;
+
         [YamlMember(Alias = "process_noise")]
         public double ProcessNoise { get; set; } = 0.01;
 

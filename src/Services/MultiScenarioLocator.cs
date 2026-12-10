@@ -39,6 +39,7 @@ public class MultiScenarioLocator(DeviceTracker dl,
         else
         {
             var fusion = ScenarioFusion.Update(device, config?.Filtering ?? new ConfigFiltering(), now);
+            if (device.BatchReadings is { Length: > 0 } && fusion.Best == null) return;
             best = fusion.Best;
             // A locator reporting a new position; the Kalman output drifts every pass, so it isn't compared.
             locationChanged = fusion.Moved > 0;
