@@ -7,13 +7,11 @@
 
 	import DeviceCalibration from '#lib/DeviceCalibration.svelte';
 	import DeviceBreadcrumb from '#lib/DeviceBreadcrumb.svelte';
-	import CalibrationParticipation from '#lib/CalibrationParticipation.svelte';
 
 	type DeviceDetailItem = { key: string; value: string };
 
 	let { data = {} }: { data: { settings?: DeviceSetting } } = $props();
 	let device = $derived($devices?.find((d) => d.id === data.settings?.id));
-	let anchored = $derived(device?.isAnchored || (data.settings?.x != null && data.settings?.y != null && data.settings?.z != null));
 
 	let accordionValue = $state(['details']);
 
@@ -58,11 +56,6 @@
 		{/if}
 	</div>
 	<div class="w-64 flex-shrink-0 bg-surface-100-800 border-l border-surface-300-700 overflow-auto">
-		{#if anchored && data.settings?.id}
-			<div class="p-4 border-b border-surface-300-700">
-				<CalibrationParticipation id={data.settings.id} />
-			</div>
-		{/if}
 		<Accordion value={accordionValue} onValueChange={({ value }) => (accordionValue = value)}>
 			<Accordion.Item value="details">
 				<Accordion.ItemTrigger>

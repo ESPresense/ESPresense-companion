@@ -62,10 +62,11 @@ public class CalibrationExclusionCycleTests
         var training = HistoricalSnapshot();
         var heldOut = HistoricalSnapshot();
         var optimizer = new ProbeOptimizer();
-        var config = new ConfigOptimization { Exclude = new[] { "BlOcKeD", "ANCHOR:FRIDGE" } };
+        var config = new ConfigOptimization();
+        var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "BlOcKeD", "ANCHOR:FRIDGE" };
 
         var cycle = OptimizationCycle.Evaluate(training, new[] { training, heldOut }, config,
-            new[] { optimizer }, id => new NodeSettings(id), dryRun: true, DateTime.UtcNow);
+            new[] { optimizer }, id => new NodeSettings(id), dryRun: true, DateTime.UtcNow, excluded);
 
         Assert.Multiple(() =>
         {
@@ -96,11 +97,7 @@ public class CalibrationExclusionCycleTests
         var snapshot = HistoricalSnapshot();
         snapshot.Measures.RemoveAll(m => m.Tx.Id == "blocked" || m.Rx.Id == "blocked" || m.Tx.IsAnchor);
         var optimizer = new ProbeOptimizer(() =>
-        {
-            var next = policy.Clone();
-            next.Exclude = new[] { "rx" };
-            fx.State.Config!.Optimization = next;
-        });
+            fx.State.Devices["rx"] = new Device("rx", null, TimeSpan.FromSeconds(30)) { Calibrate = false });
 
         await runner.RunCycleAsync(snapshot, new[] { snapshot }, policy, new List<IOptimizer> { optimizer });
 
@@ -139,7 +136,7 @@ public class CalibrationExclusionCycleTests
         var queued = runner.DryRunAsync(null);
         try
         {
-            await fx.Loader.UpdateOptimizationAsync(o => o.Exclude = new[] { "anchor:fridge" });
+            fx.State.Devices["anchor:fridge"] = new Device("anchor:fridge", null, TimeSpan.FromSeconds(30)) { Calibrate = false };
         }
         finally
         {

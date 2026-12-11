@@ -11,6 +11,7 @@ public class NodeController(
     NodeSettingsStore nodeSettingsStore,
     NodeTelemetryStore nodeTelemetryStore,
     State state,
+    ConfigLoader config,
     FirmwareUpdateJobService firmwareUpdateJobs,
     ILogger<NodeController> logger) : ControllerBase
 {
@@ -73,6 +74,102 @@ public class NodeController(
         await nodeTelemetryStore.Delete(id);
         state.Nodes.TryRemove(id, out _);
         return NoContent();
+    }
+
+    /// <summary>
+    /// The node's entry in config.yaml's <c>nodes:</c> list, or 404 when it has none (a node only discovered over MQTT).
+    /// </summary>
+    [HttpGet("{id}/config")]
+    public ActionResult<NodeConfig> GetConfig(string id)
+    {
+        var entry = config.Config?.Nodes.FirstOrDefault(n => Is(n, id));
+        return entry == null ? NotFound() : NodeConfig.From(entry);
+    }
+
+    /// <summary>
+    /// Adds a node to config.yaml's <c>nodes:</c> list. 409 when a node with that id is already there.
+    /// </summary>
+    [HttpPost("config")]
+    public Task<ActionResult<NodeConfig>> AddConfig([FromBody] NodeConfig value) => SaveConfig(null, value);
+
+    /// <summary>
+    /// Replaces the node's entry in config.yaml's <c>nodes:</c> list, or adds one for a node that has none (one
+    /// only discovered over MQTT). The body is the whole entry; its id may differ from <paramref name="id"/> to
+    /// rename the node. The section is rewritten, so comments inside it are lost.
+    /// </summary>
+    [HttpPut("{id}/config")]
+    public Task<ActionResult<NodeConfig>> SetConfig(string id, [FromBody] NodeConfig value) => SaveConfig(id, value);
+
+    private async Task<ActionResult<NodeConfig>> SaveConfig(string? id, NodeConfig value)
+    {
+        var entry = new ConfigNode
+        {
+            Id = string.IsNullOrWhiteSpace(value.Id) ? null : value.Id.Trim(),
+            Name = string.IsNullOrWhiteSpace(value.Name) ? null : value.Name.Trim(),
+            Point = value.Point,
+            Floors = value.Floors is { Length: > 0 } ? value.Floors : null,
+            Stationary = value.Stationary,
+            Calibrate = value.Calibrate
+        };
+        if (entry.Id == null && entry.Name == null)
+            return BadRequest(new { error = "A node needs an id or a name." });
+        if (entry.Point != null && (entry.Point.Length != 3 || !entry.Point.All(double.IsFinite)))
+            return BadRequest(new { error = "A position needs x, y and z; leave all three empty for a node without one." });
+        var unknownFloor = entry.Floors?.FirstOrDefault(f => config.Config?.Floors.Any(cf => string.Equals(cf.GetId(), f, StringComparison.OrdinalIgnoreCase)) != true);
+        if (unknownFloor != null)
+            return BadRequest(new { error = $"Unknown floor '{unknownFloor}'." });
+
+        try
+        {
+            await config.UpdateNodesAsync(nodes =>
+            {
+                var index = id == null ? -1 : nodes.FindIndex(n => Is(n, id));
+                if (index >= 0) nodes[index] = entry;
+                else nodes.Add(entry); // a duplicate id is refused by UpdateNodesAsync
+            });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+
+        // Renamed: the old id is no longer configured. If the node is still out there under it, it is rediscovered.
+        if (id != null && !Is(entry, id)) state.Nodes.TryRemove(id, out _);
+        logger.LogInformation("Saved node {id} to config.yaml", LogSanitizer.Strip(entry.GetId()));
+        return NodeConfig.From(entry);
+    }
+
+    /// <summary>
+    /// Removes the node's entry from config.yaml. The node is dropped from memory too, so it loses its position;
+    /// one that is still reporting comes back as a discovered node.
+    /// </summary>
+    [HttpDelete("{id}/config")]
+    public async Task<IActionResult> DeleteConfig(string id)
+    {
+        if (config.Config?.Nodes.Any(n => Is(n, id)) != true) return NotFound();
+        await config.UpdateNodesAsync(nodes => nodes.RemoveAll(n => Is(n, id)));
+        state.Nodes.TryRemove(id, out _);
+        logger.LogInformation("Removed node {id} from config.yaml", LogSanitizer.Strip(id));
+        return NoContent();
+    }
+
+    private static bool Is(ConfigNode node, string id) => string.Equals(node.GetId(), id, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>One entry of config.yaml's <c>nodes:</c> list, as the node editor reads and writes it.</summary>
+    public class NodeConfig
+    {
+        public string? Id { get; set; }
+        public string? Name { get; set; }
+        public double[]? Point { get; set; }
+        public string[]? Floors { get; set; }
+        public bool Stationary { get; set; } = true;
+        public bool Calibrate { get; set; } = true;
+
+        internal static NodeConfig From(ConfigNode node) => new()
+        {
+            Id = node.GetId(), Name = node.Name, Point = node.Point, Floors = node.Floors,
+            Stationary = node.Stationary, Calibrate = node.Calibrate
+        };
     }
 
     public class NodeUpdate

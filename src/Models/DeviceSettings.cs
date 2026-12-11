@@ -30,6 +30,14 @@ public class DeviceSettings
     [JsonPropertyName("z")]
     public double? Z { get; set; }
 
+    /// <summary>
+    /// False keeps an anchored device out of automatic calibration while it stays anchored. Null (unset) means it
+    /// is used, so settings saved before this existed behave as they did.
+    /// </summary>
+    [JsonPropertyName("calibrate")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Calibrate { get; set; }
+
     [JsonIgnore]
     public bool HasAnchor => X.HasValue && Y.HasValue && Z.HasValue;
 }

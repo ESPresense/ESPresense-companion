@@ -167,6 +167,25 @@ public class McpDeviceToolsTests
     }
 
     [Test]
+    public async Task Set_Calibrate_TurnsTheAnchorOffForCalibrationAndBackOnWithoutMovingIt()
+    {
+        await Stored("beacon:1", new DeviceSettings { Name = "Fridge", X = 1, Y = 2, Z = 0.5 });
+
+        await _sut.SetDeviceSettings("beacon:1", calibrate: false);
+        var off = LastPublished("espresense/settings/beacon:1/config");
+        Assert.That(off.Calibrate, Is.False);
+        Assert.That((off.X, off.Y, off.Z), Is.EqualTo(((double?)1, (double?)2, (double?)0.5)));
+
+        DeviceSettings Newest() => JsonSerializer.Deserialize<DeviceSettings>(_published[^1].payload!, JsonDefaults.MqttRead)!;
+        await _sut.SetDeviceSettings("beacon:1", name: "Fridge sensor");
+        Assert.That(Newest().Calibrate, Is.False, "an unrelated change keeps it off");
+
+        await _sut.SetDeviceSettings("beacon:1", calibrate: true);
+        Assert.That(Newest().Calibrate, Is.Null, "on is the unset default");
+        Assert.That(Newest().HasAnchor, Is.True);
+    }
+
+    [Test]
     public async Task Set_TrackedDeviceWithoutSettings_PublishesOnlyGivenFields()
     {
         _state.Devices["phone:abc"] = new Device("phone:abc", null, TimeSpan.FromMinutes(1));
@@ -356,7 +375,7 @@ public class McpDeviceToolsTests
         Assert.That(tools["set_device_settings"].ProtocolTool.Annotations?.ReadOnlyHint, Is.Not.True);
         var props = tools["set_device_settings"].ProtocolTool.InputSchema.GetProperty("properties");
         Assert.That(props.EnumerateObject().Select(p => p.Name),
-            Is.EquivalentTo(new[] { "deviceId", "name", "alias", "rssiAt1m", "x", "y", "z", "clearAnchor" }));
+            Is.EquivalentTo(new[] { "deviceId", "name", "alias", "rssiAt1m", "x", "y", "z", "clearAnchor", "calibrate" }));
         Assert.That(tools["set_device_settings"].ProtocolTool.InputSchema.GetProperty("required").EnumerateArray().Select(e => e.GetString()),
             Is.EqualTo(new[] { "deviceId" }));
     }

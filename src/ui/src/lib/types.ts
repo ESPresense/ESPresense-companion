@@ -36,6 +36,16 @@ export interface Node {
 	sourceType: 'Config' | 'Discovered';
 }
 
+/** One entry of config.yaml's `nodes:` list. Mirrors NodeController.NodeConfig. */
+export type NodeConfig = {
+	id: string | null;
+	name: string | null;
+	point: number[] | null;
+	floors: string[] | null;
+	stationary: boolean;
+	calibrate: boolean;
+};
+
 export interface Device {
 	id: string;
 	name: string;
@@ -79,7 +89,6 @@ export interface Config {
 	gps?: ConfigGps | null;
 	map: MapConfig;
 	history?: ConfigHistory | null;
-	optimization?: { exclude?: string[] };
 }
 
 // Mirrors ConfigHistory in src/Models/Config.cs
@@ -136,6 +145,8 @@ export type DeviceSetting = {
 	x?: number | null;
 	y?: number | null;
 	z?: number | null;
+	/** False keeps an anchored device out of automatic calibration; unset means it is used. */
+	calibrate?: boolean | null;
 	error?: string;
 };
 

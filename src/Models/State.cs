@@ -45,7 +45,7 @@ public class State
         // Build anything that can fail before touching state, so a bad config can't half-apply.
         var trackingRules = DeviceTrackingRules.FromConfig(c, _loggerFactory.CreateLogger<DeviceTrackingRules>());
 
-        if (!CalibrationExclusions.From(Config?.Optimization).SetEquals(CalibrationExclusions.From(c.Optimization)))
+        if (!CalibrationExclusions.From(Config?.Nodes).SetEquals(CalibrationExclusions.From(c.Nodes)))
             ResetCalibrationMetrics();
         Config = c;
         TrackingRules = trackingRules;
@@ -97,6 +97,14 @@ public class State
         }
     }
 
+    /// <summary>
+    /// The ids kept out of automatic calibration right now: nodes with <c>calibrate: false</c> in config.yaml and
+    /// devices whose settings turn it off.
+    /// </summary>
+    public HashSet<string> CalibrationExcluded() => new(
+        Nodes.Values.Where(n => !n.Calibrate).Select(n => n.Id).Concat(Devices.Values.Where(d => !d.Calibrate).Select(d => d.Id)),
+        StringComparer.OrdinalIgnoreCase);
+
     public void ResetCalibrationMetrics()
     {
         lock (_calibrationMetricsLock)
@@ -112,7 +120,7 @@ public class State
     public OptimizationSnapshot ReadMeasures()
     {
         Dictionary<string, OptNode> nodes = new();
-        var excluded = CalibrationExclusions.From(Config?.Optimization);
+        var excluded = CalibrationExcluded();
         var os = new OptimizationSnapshot
         {
             Timestamp = DateTime.UtcNow

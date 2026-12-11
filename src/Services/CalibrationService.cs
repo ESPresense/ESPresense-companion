@@ -21,7 +21,7 @@ public class CalibrationService(State state, NodeSettingsStore nsd)
     {
         var c = new Calibration();
         c.OptimizerState = state.OptimizerState;
-        var excluded = CalibrationExclusions.From(state.Config?.Optimization);
+        var excluded = state.CalibrationExcluded();
         foreach (var node in state.Nodes.Values.Where(n => excluded.Contains(n.Id))) c.Excluded.Add(node.Name ?? node.Id);
         foreach (var device in state.Devices.Values.Where(d => excluded.Contains(d.Id))) c.Excluded.Add(device.Name ?? device.Id);
 

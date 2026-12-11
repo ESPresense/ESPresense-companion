@@ -19,6 +19,20 @@ public class CalibrationExclusionTests
             point: [4, 0, 1]
         """;
 
+    private const string LayoutWithExcludedNode = """
+        nodes:
+          - id: excluded
+            name: Excluded
+            point: [0, 0, 1]
+            calibrate: false
+          - id: kept
+            name: Kept
+            point: [4, 0, 1]
+        """;
+
+    private static Task SetNodeCalibrate(YamlStateFixture fx, bool calibrate) =>
+        fx.Loader.UpdateNodesAsync(nodes => nodes.Single(n => n.GetId() == "excluded").Calibrate = calibrate);
+
     private static Device AddReadings(State state)
     {
         var excluded = state.Nodes["excluded"];
@@ -41,24 +55,22 @@ public class CalibrationExclusionTests
     }
 
     [Test]
-    public async Task Exclusion_RoundTripsYamlAndCloneWithoutSharingTheList()
+    public async Task CalibrateFlag_RoundTripsYamlAndCloneAndDefaultsToUsed()
     {
-        await using var fx = await YamlStateFixture.LoadAsync("optimization:\n  exclude: [anchor:fridge, excluded]\n");
-        var original = fx.State.Config!.Optimization;
-        var clone = original.Clone();
+        await using var fx = await YamlStateFixture.LoadAsync(LayoutWithExcludedNode);
+        var nodes = fx.State.Config!.Nodes;
 
-        clone.Exclude[0] = "different";
-
-        Assert.That(original.Exclude, Is.EqualTo(new[] { "anchor:fridge", "excluded" }));
-        await fx.Loader.SaveSectionAsync("optimization", original);
-        Assert.That(fx.Loader.Config!.Optimization.Exclude, Is.EqualTo(original.Exclude));
-        Assert.That(new ConfigOptimization().Exclude, Is.Empty, "existing configurations keep every calibration source enabled");
+        Assert.That(nodes.Select(n => n.Calibrate), Is.EqualTo(new[] { false, true }));
+        Assert.That(nodes[0].Clone().Calibrate, Is.False);
+        Assert.That(new ConfigNode().Calibrate, Is.True, "existing configurations keep every node in calibration");
+        Assert.That(fx.State.Nodes["excluded"].Calibrate, Is.False);
+        Assert.That(fx.State.CalibrationExcluded(), Is.EquivalentTo(new[] { "excluded" }));
     }
 
     [Test]
     public async Task ExcludedNode_LeavesBothCalibrationRolesButKeepsItsLocationAndReadings()
     {
-        await using var fx = await YamlStateFixture.LoadAsync(Layout + "\noptimization:\n  exclude: [EXCLUDED]\n");
+        await using var fx = await YamlStateFixture.LoadAsync(LayoutWithExcludedNode);
         var anchor = AddReadings(fx.State);
         var node = fx.State.Nodes["excluded"];
         var before = node.Location;
@@ -87,8 +99,9 @@ public class CalibrationExclusionTests
     [Test]
     public async Task ExcludedAnchor_KeepsItsAnchoredPositionAndRawDiagnostics()
     {
-        await using var fx = await YamlStateFixture.LoadAsync(Layout + "\noptimization:\n  exclude: [ANCHOR:FRIDGE]\n");
+        await using var fx = await YamlStateFixture.LoadAsync(Layout);
         var anchor = AddReadings(fx.State);
+        anchor.Calibrate = false;
         var before = anchor.Location;
 
         var measures = fx.State.ReadMeasures().Measures;
@@ -107,18 +120,9 @@ public class CalibrationExclusionTests
         Assert.That(calibration.Excluded, Is.EquivalentTo(new[] { "Anchor" }));
         Assert.That(calibration.Matrix["Anchor"], Has.Count.EqualTo(2));
 
-        fx.State.Config!.Optimization.Exclude = Array.Empty<string>();
+        anchor.Calibrate = true;
         Assert.That(fx.State.ReadMeasures().Measures.Count(m => m.Tx.IsAnchor), Is.EqualTo(2),
             "re-enabling an anchor allows current readings again without recreating its position");
-    }
-
-    [Test]
-    public async Task Exclusions_MatchWholeIdsRatherThanPrefixesOrWildcards()
-    {
-        await using var fx = await YamlStateFixture.LoadAsync(Layout + "\noptimization:\n  exclude: [anchor, excl, '*']\n");
-        AddReadings(fx.State);
-
-        Assert.That(fx.State.ReadMeasures().Measures, Has.Count.EqualTo(4));
     }
 
     [Test]
@@ -146,7 +150,10 @@ public class CalibrationExclusionTests
         Assert.That(before.RMSE, Is.GreaterThan(10));
         Assert.That(before.BestRMSE, Is.EqualTo(before.RMSE), "enough links establish a best-seen baseline");
 
-        await fx.Loader.UpdateOptimizationAsync(optimization => optimization.Exclude = new[] { badAnchor.Id });
+        // As when the device's settings arrive over MQTT with the flag turned off.
+        using var deviceSettings = new DeviceSettingsStore(Mock.Of<IMqttCoordinator>(), fx.State);
+        deviceSettings.ApplyToDevice(badAnchor.Id, new DeviceSettings { Name = "Anchor", X = 2, Y = 2, Z = 1, Calibrate = false });
+        Assert.That(badAnchor.IsAnchored, Is.True);
 
         var reset = fx.State.RecordCalibrationMetrics(null, null);
         Assert.That(reset, Is.EqualTo(((double?)null, (double?)null)),
@@ -211,7 +218,7 @@ public class CalibrationExclusionTests
         fx.State.OptimizerState.TrainingSamples = 8;
         fx.State.OptimizerState.ValidationSamples = 8;
 
-        await fx.Loader.UpdateOptimizationAsync(optimization => optimization.Exclude = new[] { "EXCLUDED" });
+        await SetNodeCalibrate(fx, false);
 
         var status = diagnostics.GetStatus();
         var training = diagnostics.GetMeasures();
@@ -229,7 +236,7 @@ public class CalibrationExclusionTests
             Assert.That(fx.State.OptimizerState.ValidationSamples, Is.Zero);
         });
 
-        await fx.Loader.UpdateOptimizationAsync(optimization => optimization.Exclude = Array.Empty<string>());
+        await SetNodeCalibrate(fx, true);
 
         Assert.That(runner.Snapshots.MeasurementCount, Is.EqualTo(4),
             "re-enabling a source must not resurrect its excluded historical samples");
@@ -272,5 +279,51 @@ public class CalibrationExclusionTests
         Assert.That(store.ToArray().SelectMany(s => s.Measures), Is.All.SameAs(unaffected));
         Assert.That(store.MeasurementCount, Is.EqualTo(2));
         Assert.That(store.ToArray().Select(s => s.Timestamp), Is.All.EqualTo(snapshot.Timestamp));
+    }
+}
+
+public class DeviceCalibrateFlagTests
+{
+    [Test]
+    public async Task DeviceSettings_TurnTheFlagOffAndBackOnAndTheOptimizerHistoryFollows()
+    {
+        await using var fx = await YamlStateFixture.LoadAsync("nodes:\n  - id: kept\n    point: [4, 0, 1]\n");
+        var device = new Device("anchor:fridge", null, TimeSpan.FromSeconds(30));
+        fx.State.Devices[device.Id] = device;
+        using var deviceSettings = new DeviceSettingsStore(Mock.Of<IMqttCoordinator>(), fx.State);
+        using var nodeSettings = new NodeSettingsStore(Mock.Of<IMqttCoordinator>(), NullLogger<NodeSettingsStore>.Instance);
+        using var runner = new OptimizationRunner(fx.State, nodeSettings, NullLogger<OptimizationRunner>.Instance,
+            fx.Loader, Mock.Of<ILeaseService>(), NullLoggerFactory.Instance);
+        var kept = new OptNode { Id = "kept", Location = new Point3D(4, 0, 1) };
+        runner.Snapshots.AddRange(new[]
+        {
+            new OptimizationSnapshot
+            {
+                Timestamp = DateTime.UtcNow,
+                Measures = new List<Measure>
+                {
+                    new() { Tx = new OptNode { Id = device.Id, IsAnchor = true, Location = new Point3D(2, 2, 1) }, Rx = kept },
+                    new() { Tx = new OptNode { Id = "other", Location = new Point3D(0, 0, 1) }, Rx = kept }
+                }
+            }
+        });
+
+        deviceSettings.ApplyToDevice(device.Id, new DeviceSettings { X = 2, Y = 2, Z = 1, Calibrate = false });
+        runner.SyncCalibrationExclusions();
+
+        Assert.That(device.IsAnchored, Is.True, "turning calibration off leaves the anchor in place");
+        Assert.That(fx.State.CalibrationExcluded(), Is.EquivalentTo(new[] { device.Id }));
+        Assert.That(runner.Snapshots.MeasurementCount, Is.EqualTo(1));
+
+        // Settings saved before the flag existed carry no value: the device is used.
+        deviceSettings.ApplyToDevice(device.Id, new DeviceSettings { X = 2, Y = 2, Z = 1 });
+        Assert.That(fx.State.CalibrationExcluded(), Is.Empty);
+    }
+
+    [Test]
+    public void DeviceSettingsPayload_OmitsTheFlagUnlessItIsSet()
+    {
+        Assert.That(ESPresense.Utils.MqttPayloads.DeviceSettings(new DeviceSettings { Id = "a" }), Does.Not.Contain("calibrate"));
+        Assert.That(ESPresense.Utils.MqttPayloads.DeviceSettings(new DeviceSettings { Id = "a", Calibrate = false }), Does.Contain("\"calibrate\":false"));
     }
 }

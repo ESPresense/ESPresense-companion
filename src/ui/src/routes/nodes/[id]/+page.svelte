@@ -7,7 +7,6 @@
 
 	import Map from '#lib/Map.svelte';
 	import NodeBreadcrumb from '#lib/NodeBreadcrumb.svelte';
-	import CalibrationParticipation from '#lib/CalibrationParticipation.svelte';
 
 	// Only `data` is a real route prop; floorId is local state bound to child components.
 	let { data = {} as NodeSettingDetails }: { data?: NodeSettingDetails } = $props();
@@ -65,11 +64,6 @@
 		</div>
 	</div>
 	<div class="w-64 z-1 max-h-screen overflow-auto">
-		{#if data.settings?.id}
-			<div class="p-4 border-b border-surface-300-700">
-				<CalibrationParticipation id={data.settings.id} kind="node" />
-			</div>
-		{/if}
 		<Accordion value={accordionValue} collapsible onValueChange={({ value }) => (accordionValue = value)}>
 			<Accordion.Item value="details">
 				<Accordion.ItemTrigger>

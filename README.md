@@ -19,26 +19,27 @@ A Home Assistant Add-on / Docker container that solves indoor positions using MQ
 3. [Node Setup](https://espresense.com/companion/configuration#node-placement)
 4. [Optimization Guide](https://espresense.com/companion/optimization)
 
-## Choosing calibration sources
+## Editing nodes
 
-Open a node or anchored device page and turn off **Use for calibration** to exclude an unreliable
-radio from automatic calibration. Its position, tracking and live readings stay available. A node's
-exclusion covers both transmitter and receiver links; an anchored device stays anchored.
+**Nodes → Edit** (or **Add node**) edits a node's entry in `config.yaml`: id, name, position, floors,
+and whether it is stationary. Offline nodes can be deleted, which removes their entry. Saving rewrites
+the whole `nodes:` section, so comments inside it are not kept; the rest of the file is untouched.
 
-Exclusions are saved in `config.yaml` using exact, case-insensitive IDs:
+Turn off **Use for calibration** for a node whose radio can't be trusted. It keeps its position and
+still locates devices, but its links, as transmitter and as receiver, are left out of automatic
+calibration:
 
 ```yaml
-optimization:
-  exclude: ["sensor:inside-metal-enclosure", "old-node-name"]
+nodes:
+  - name: Garage
+    point: [1, 17.3, 0.7]
+    calibrate: false
 ```
 
-Excluded links are removed from optimizer history, fitting and validation. Re-enabling collects fresh
-evidence. The calibration matrix keeps their raw readings with an exclusion marker; summary metrics
-count included links. MCP provides `get_calibration_participation` and `set_calibration_participation`
-with `id` and, for updates, `enabled`. The HTTP GET/PUT endpoint is
-`/api/state/calibration/participation?id={encodedId}`; PUT takes a JSON boolean.
-
-![An anchored sensor remains on the map with Use for calibration turned off](docs/images/calibration-participation.png)
+An anchored device has the same switch under **Anchored device** in its settings (for a sensor inside
+a metal enclosure, say); it stays anchored. Turning a node or device back on collects fresh readings
+rather than restoring the old ones. The calibration matrix still shows the excluded links, marked ⊘;
+the summary metrics count only the rest.
 
 ## Need Help?
 - Join our [Discord Community](https://discord.gg/jbqmn7V6n6)

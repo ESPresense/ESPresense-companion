@@ -61,13 +61,14 @@ internal static class OptimizationCycle
         IEnumerable<IOptimizer> optimizers,
         Func<string, NodeSettings> readSettings,
         bool dryRun,
-        DateTime at)
+        DateTime at,
+        IReadOnlySet<string>? excluded = null)
     {
         var evalSet = oss.Where(s => !ReferenceEquals(s, os)).ToList();
         if (evalSet.Count == 0) evalSet = oss.ToList();
         // A caller may already hold snapshots from before the exclusion changed. Fit and judge the
         // same eligible links even in that case, including dry runs over previously collected history.
-        var excluded = CalibrationExclusions.From(optimization);
+        excluded ??= CalibrationExclusions.None;
         os = CalibrationExclusions.Filter(os, excluded);
         evalSet = evalSet.Select(s => CalibrationExclusions.Filter(s, excluded)).ToList();
         var settings = OptimizerGateSettings.From(optimization);

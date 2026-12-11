@@ -70,7 +70,6 @@ builder.Services.AddHostedService(provider => provider.GetRequiredService<Teleme
 builder.Services.AddHostedService<DeviceCleanupService>();
 builder.Services.AddSingleton<State>();
 builder.Services.AddSingleton<CalibrationService>();
-builder.Services.AddSingleton<CalibrationParticipationService>();
 builder.Services.AddSingleton(provider => new OptimizerDebugService(provider.GetRequiredService<OptimizationRunner>(), provider.GetRequiredService<State>()));
 builder.Services.AddSingleton<DeviceEnricher>();
 builder.Services.AddControllersWithViews().AddJsonOptions(opt => JsonDefaults.ConfigureWeb(opt.JsonSerializerOptions));
@@ -85,7 +84,6 @@ builder.Services.AddMcpServer(options =>
     .WithResources<McpResources>()
     .WithTools<McpResources>()
     .WithTools<McpOptimizerTools>()
-    .WithTools<McpCalibrationParticipationTools>()
     .WithTools<McpDeviceTools>()
     .WithHttpTransport();
 

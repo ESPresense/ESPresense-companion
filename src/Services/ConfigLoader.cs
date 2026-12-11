@@ -2,7 +2,10 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using ESPresense.Models;
 using Microsoft.Extensions.Logging.Abstractions;
+using YamlDotNet.Core;
+using YamlDotNet.Core.Events;
 using YamlDotNet.Serialization;
+using YamlDotNet.Serialization.EventEmitters;
 using YamlDotNet.Serialization.NamingConventions;
 
 namespace ESPresense.Services;
@@ -13,7 +16,7 @@ public class ConfigLoader : BackgroundService
     private readonly ILogger<ConfigLoader> _logger;
     private readonly string _configPath;
     private readonly SemaphoreSlim _loadLock = new(1, 1);
-    private readonly SemaphoreSlim _optimizationUpdateLock = new(1, 1);
+    private readonly SemaphoreSlim _updateLock = new(1, 1);
     private readonly TaskCompletionSource<Config> _firstLoad = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private DateTime _lastModified;
 
@@ -175,24 +178,99 @@ public class ConfigLoader : BackgroundService
 
     private static readonly HashSet<string> ProtectedSections = new(StringComparer.OrdinalIgnoreCase) { "map" };
 
+    // Lists nest under their key and lists of plain values stay on one line (point: [1, 2, 3]), which is how
+    // config.yaml is written by hand.
     private readonly ISerializer _serializer = new SerializerBuilder()
         .WithNamingConvention(UnderscoredNamingConvention.Instance)
+        .WithIndentedSequences()
+        .WithEventEmitter(next => new FlowScalarSequences(next))
         .Build();
 
-    /// <summary>Serializes optimization edits so independent switches cannot overwrite each other's changes.</summary>
-    public async Task UpdateOptimizationAsync(Action<ConfigOptimization> update)
+    private sealed class FlowScalarSequences(IEventEmitter next) : ChainedEventEmitter(next)
     {
-        await _optimizationUpdateLock.WaitAsync();
+        public override void Emit(SequenceStartEventInfo eventInfo, IEmitter emitter)
+        {
+            if (eventInfo.Source.Type.GetElementType() is { } element && (element.IsPrimitive || element == typeof(string)))
+                eventInfo.Style = SequenceStyle.Flow;
+            base.Emit(eventInfo, emitter);
+        }
+    }
+
+    /// <summary>Serializes optimization edits so independent switches cannot overwrite each other's changes.</summary>
+    public Task UpdateOptimizationAsync(Action<ConfigOptimization> update) => UpdateAsync(config =>
+    {
+        var optimization = config.Optimization.Clone();
+        update(optimization);
+        return ("optimization", optimization);
+    });
+
+    /// <summary>
+    /// Edits the <c>nodes:</c> list and writes it back. <paramref name="update"/> gets a copy to change; throwing
+    /// from it saves nothing. The whole section is rewritten, so comments inside it are not kept.
+    /// </summary>
+    public Task UpdateNodesAsync(Action<List<ConfigNode>> update) => UpdateAsync(config =>
+    {
+        var nodes = config.Nodes.Select(n => n.Clone()).ToList();
+        update(nodes);
+
+        var duplicate = nodes.GroupBy(n => n.GetId(), StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
+        if (duplicate != null) throw new InvalidOperationException($"Two nodes would have the id '{duplicate.Key}'.");
+
+        // Loading fills in every id; write back only the ones the name does not already give.
+        foreach (var node in nodes)
+            if (node.Name != null && node.Id == new ConfigNode { Name = node.Name }.GetId())
+                node.Id = null;
+        return ("nodes", nodes);
+    });
+
+    /// <summary>One read-modify-write of a section at a time, each starting from the config the last one saved.</summary>
+    private async Task UpdateAsync(Func<Config, (string section, object value)> change)
+    {
+        await _updateLock.WaitAsync();
         try
         {
-            var optimization = (Config ?? throw new InvalidOperationException("Config not loaded")).Optimization.Clone();
-            update(optimization);
-            await SaveSectionAsync("optimization", optimization);
+            var (section, value) = change(Config ?? throw new InvalidOperationException("Config not loaded"));
+            await SaveSectionAsync(section, value);
         }
         finally
         {
-            _optimizationUpdateLock.Release();
+            _updateLock.Release();
         }
+    }
+
+    /// <summary>
+    /// Replaces the top-level <paramref name="sectionName"/> in <paramref name="text"/> with
+    /// <paramref name="sectionYaml"/>, or appends it when the file has none. The section runs from its key through
+    /// its last line of content: indented lines, and list items written at column 0 (<c>- name: x</c>). Blank and
+    /// comment lines in between are part of it, but trailing ones are left where they are, since they usually
+    /// introduce the next section.
+    /// </summary>
+    internal static string ReplaceSection(string text, string sectionName, string sectionYaml)
+    {
+        var key = Regex.Match(text, $@"^{Regex.Escape(sectionName)}:.*", RegexOptions.Multiline);
+        if (!key.Success) return text.TrimEnd() + "\n\n" + sectionYaml + "\n";
+
+        // Regex's . stops before \n but not \r: keep a CRLF file's \r out of the replaced range.
+        var end = key.Index + key.Value.TrimEnd('\r').Length;
+        var pos = key.Index + key.Length;
+        while (pos < text.Length)
+        {
+            var lineStart = pos + 1; // past the \n that ended the previous line
+            if (lineStart >= text.Length) break;
+            var newline = text.IndexOf('\n', lineStart);
+            var lineEnd = newline < 0 ? text.Length : newline;
+            var line = text[lineStart..lineEnd].TrimEnd('\r');
+            pos = lineEnd;
+
+            var content = line.TrimStart(' ', '\t');
+            if (content.Length == 0 || content[0] == '#') continue; // kept only if section content follows
+            var indented = content.Length < line.Length;
+            var listItem = line == "-" || line.StartsWith("- ");
+            if (!indented && !listItem) break;
+            end = lineStart + line.Length;
+        }
+
+        return text[..key.Index] + sectionYaml + text[end..];
     }
 
     public async Task SaveSectionAsync(string sectionName, object value)
@@ -211,17 +289,7 @@ public class ConfigLoader : BackgroundService
         {
             var text = await File.ReadAllTextAsync(_configPath);
 
-            // Match from ^sectionName: through its indented lines (and blank lines between them), stopping
-            // before the newline that precedes the next top-level key / comment / EOF. The previous pattern's
-            // `\n\s*` swallowed that newline, producing e.g. "timeout: 60mqtt:" and corrupting the file.
-            var pattern = $@"^{Regex.Escape(sectionName)}:.*(?:(?:\r?\n[ \t]*(?=\r?\n))*\r?\n[ \t]+.*)*";
-            var match = Regex.Match(text, pattern, RegexOptions.Multiline);
-
-            string replaced;
-            if (match.Success)
-                replaced = text[..match.Index] + sectionYaml + text[(match.Index + match.Length)..];
-            else
-                replaced = text.TrimEnd() + "\n\n" + sectionYaml + "\n";
+            var replaced = ReplaceSection(text, sectionName, sectionYaml);
 
             // Write to a temp file in the same directory and rename it over config.yaml: a rename is atomic,
             // so no reader (our poll or anything else) can ever observe a truncated or half-written file.

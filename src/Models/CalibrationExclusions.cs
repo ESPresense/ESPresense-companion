@@ -1,10 +1,15 @@
 namespace ESPresense.Models;
 
-/// <summary>Calibration eligibility is independent of a node's position, stationarity and tracking.</summary>
+/// <summary>
+/// The ids kept out of automatic calibration: nodes with <c>calibrate: false</c> in config.yaml and devices whose
+/// settings say so. It is independent of a node's position, stationarity and tracking.
+/// </summary>
 internal static class CalibrationExclusions
 {
-    internal static HashSet<string> From(ConfigOptimization? optimization) => new(
-        (optimization?.Exclude ?? Array.Empty<string>()).Where(id => !string.IsNullOrWhiteSpace(id)),
+    internal static readonly IReadOnlySet<string> None = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    internal static HashSet<string> From(IEnumerable<ConfigNode>? nodes) => new(
+        (nodes ?? Enumerable.Empty<ConfigNode>()).Where(n => !n.Calibrate).Select(n => n.GetId()),
         StringComparer.OrdinalIgnoreCase);
 
     internal static bool Includes(Measure measure, IReadOnlySet<string> excluded) =>

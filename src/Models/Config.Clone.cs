@@ -151,7 +151,6 @@ namespace ESPresense.Models
             return new ConfigOptimization
             {
                 Enabled = Enabled,
-                Exclude = Exclude?.ToArray() ?? Array.Empty<string>(),
                 Optimizer = Optimizer,
                 SampleIntervalSecs = SampleIntervalSecs,
                 TrainingWindowMins = TrainingWindowMins,
@@ -282,7 +281,8 @@ namespace ESPresense.Models
                 Id = Id,
                 Point = Point?.ToArray(),
                 Floors = Floors?.ToArray(),
-                Stationary = Stationary
+                Stationary = Stationary,
+                Calibrate = Calibrate
             };
         }
     }

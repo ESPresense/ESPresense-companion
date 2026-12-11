@@ -18,6 +18,7 @@ public class DeviceEnricher(DeviceSettingsStore dss)
     public static void ApplySettings(Device device, DeviceSettings? settings)
     {
         device.ConfiguredRefRssi = settings?.RefRssi;
+        device.Calibrate = settings?.Calibrate ?? true;
         if (!string.IsNullOrWhiteSpace(settings?.Name))
             device.Name = settings.Name;
     }
