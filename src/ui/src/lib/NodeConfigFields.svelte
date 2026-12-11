@@ -9,6 +9,11 @@
 
 	let { node = $bindable(), position = $bindable() }: Props = $props();
 
+	// floors: null means every floor (the default); a list, even an empty one, means exactly those.
+	function toggleAllFloors(on: boolean) {
+		node.floors = on ? null : ($config?.floors ?? []).map((f) => f.id);
+	}
+
 	function toggleFloor(id: string, on: boolean) {
 		const floors = (node.floors ?? []).filter((f) => f !== id);
 		node.floors = on ? [...floors, id] : floors;
@@ -42,7 +47,11 @@
 	{#if $config?.floors?.length}
 		<fieldset class="space-y-1">
 			<legend class="text-surface-800-200">Floors</legend>
-			<div class="flex flex-wrap gap-x-4 gap-y-1">
+			<label class="inline-flex items-center space-x-2">
+				<input type="checkbox" class="checkbox" checked={node.floors == null} onchange={(event) => toggleAllFloors(event.currentTarget.checked)} />
+				<span>All floors</span>
+			</label>
+			<div class="flex flex-wrap gap-x-4 gap-y-1" class:hidden={node.floors == null}>
 				{#each $config.floors as floor (floor.id)}
 					<label class="inline-flex items-center space-x-2">
 						<input type="checkbox" class="checkbox" checked={node.floors?.includes(floor.id) ?? false} onchange={(event) => toggleFloor(floor.id, event.currentTarget.checked)} />

@@ -36,7 +36,8 @@
 			id: localConfig.id?.trim() || null,
 			name: localConfig.name?.trim() || null,
 			point: placed ? [x!, y!, z!] : null,
-			floors: localConfig.floors?.length ? localConfig.floors : null,
+			// null is the default, every floor; an empty list is a node on none of them
+			floors: localConfig.floors ?? null,
 			stationary: localConfig.stationary,
 			calibrate: localConfig.calibrate
 		};
@@ -47,7 +48,7 @@
 		try {
 			const next = entry();
 			// config.yaml is only rewritten when the entry changed.
-			if (isNew || JSON.stringify(next) !== JSON.stringify({ ...nodeConfig, floors: nodeConfig.floors?.length ? nodeConfig.floors : null })) {
+			if (isNew || JSON.stringify(next) !== JSON.stringify(nodeConfig)) {
 				await apiFetch(isNew ? '/api/node/config' : `/api/node/${encodeURIComponent(configId!)}/config`, {
 					method: isNew ? 'POST' : 'PUT',
 					headers: { 'Content-Type': 'application/json' },

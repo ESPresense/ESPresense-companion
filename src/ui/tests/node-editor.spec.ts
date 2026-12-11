@@ -70,6 +70,7 @@ test.describe('Node editor', () => {
 		await yaml.getByLabel('Y (meters)').fill('4');
 		await yaml.getByLabel('Z (meters)').fill('1');
 		await yaml.getByLabel('Stationary').uncheck();
+		await expect(yaml.getByLabel('All floors')).toBeChecked();
 		await page.getByRole('button', { name: 'Save' }).click();
 
 		await expect.poll(() => writes.length).toBe(1);
@@ -78,6 +79,24 @@ test.describe('Node editor', () => {
 			path: 'config',
 			body: { id: null, name: 'Front Porch', point: [3, 4, 1], floors: null, stationary: false, calibrate: true }
 		});
+	});
+
+	test('no floors is saved as an empty list, not as the every-floor default', async ({ page }) => {
+		await mockApi(page, { stubWebSocket: true, nodes: [node({})] });
+		const writes = await recordConfigWrites(page, { id: 'office', name: 'Office', point: [1, 2, 0.5], floors: null, stationary: true, calibrate: true });
+
+		await page.goto('/nodes');
+		await page.getByRole('button', { name: 'Edit node' }).click();
+		const yaml = page.getByRole('region', { name: 'config.yaml' });
+		await expect(yaml.getByLabel('Ground')).toBeHidden();
+
+		await yaml.getByLabel('All floors').uncheck();
+		await expect(yaml.getByLabel('Ground')).toBeChecked();
+		await yaml.getByLabel('Ground').uncheck();
+		await page.getByRole('button', { name: 'Save' }).click();
+
+		await expect.poll(() => writes.length).toBe(1);
+		expect(writes[0].body.floors).toEqual([]);
 	});
 
 	test('deleting an offline configured node also removes it from config.yaml', async ({ page }) => {

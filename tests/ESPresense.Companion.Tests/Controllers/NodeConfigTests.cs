@@ -100,6 +100,22 @@ public class NodeConfigTests
     }
 
     [Test]
+    public async Task Put_KeepsNoFloorsApartFromEveryFloor()
+    {
+        await using var fx = await YamlStateFixture.LoadAsync(Yaml);
+        var sut = Controller(fx);
+
+        await sut.SetConfig("office", new NodeController.NodeConfig { Name = "Office", Floors = Array.Empty<string>() });
+        Assert.That(File(fx), Does.Contain("floors: []"));
+        Assert.That(sut.GetConfig("office").Value!.Floors, Is.Empty);
+        Assert.That(fx.State.Nodes["office"].Floors, Is.Empty, "a node on no floor");
+
+        await sut.SetConfig("office", new NodeController.NodeConfig { Name = "Office", Floors = null });
+        Assert.That(sut.GetConfig("office").Value!.Floors, Is.Null);
+        Assert.That(fx.State.Nodes["office"].Floors, Has.Length.EqualTo(1), "unset means every floor");
+    }
+
+    [Test]
     public async Task Post_AddsANodeButNeverReplacesOne()
     {
         await using var fx = await YamlStateFixture.LoadAsync(Yaml);

@@ -107,7 +107,8 @@ public class NodeController(
             Id = string.IsNullOrWhiteSpace(value.Id) ? null : value.Id.Trim(),
             Name = string.IsNullOrWhiteSpace(value.Name) ? null : value.Name.Trim(),
             Point = value.Point,
-            Floors = value.Floors is { Length: > 0 } ? value.Floors : null,
+            // Null is the default, every floor; an empty list is a node on none of them. Keep the two apart.
+            Floors = value.Floors,
             Stationary = value.Stationary,
             Calibrate = value.Calibrate
         };
