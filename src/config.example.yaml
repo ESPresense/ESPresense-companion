@@ -114,6 +114,7 @@ locators:
     weighting:
       # Node weighting algorithm for MultiFloor (cross-floor localization)
       # Options: equal, linear, gaussian, exponential
+      # Applied alongside range precision: longer ranges and higher distance variance get less weight.
       algorithm: gaussian
       props:
         # Too low (0.10) leans on the nearest few nodes and pulls upstairs devices downstairs

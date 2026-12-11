@@ -150,6 +150,74 @@ public class MultiFloorMultilateralizerTests
         Assert.That(scenario.Scale, Is.EqualTo(1).Within(0.01));
     }
 
+    private (Scenario scenario, Point3D nearNode, Point3D fartherConsensus) LocateConflictingRanges(double? nearVariance)
+    {
+        var floor = CreateTestFloor("first", new[] { -2.0, -8.0, 0.0 }, new[] { 16.0, 8.0, 4.0 });
+        var nearNode = new Point3D(0, 0, 1);
+        var fartherConsensus = new Point3D(4, 0, 1);
+        var device = new Device("test-device", null, TimeSpan.FromSeconds(30));
+        var nearest = CreateTestNode("near", "Near", nearNode, floor);
+        device.Nodes[nearest.Id] = new DeviceToNode(device, nearest)
+        {
+            Distance = 1,
+            DistVar = nearVariance,
+            LastHit = DateTime.UtcNow
+        };
+
+        // These longer ranges agree on a position four metres from the near node. They cannot
+        // all agree with its one-metre reading, so the solver has to weigh conflicting evidence.
+        var fartherNodes = new[]
+        {
+            new Point3D(8, 0, 1), new Point3D(6, 4, 1), new Point3D(6, -4, 1),
+            new Point3D(8, 3, 2), new Point3D(8, -3, 0), new Point3D(10, 0, 2),
+            new Point3D(10, 3, 0), new Point3D(10, -3, 2), new Point3D(12, 0, 1),
+            new Point3D(12, 4, 2), new Point3D(12, -4, 0), new Point3D(14, 0, 2),
+            new Point3D(14, 3, 0)
+        };
+        foreach (var (position, i) in fartherNodes.Select((position, i) => (position, i)))
+        {
+            var node = CreateTestNode($"far-{i}", $"Far {i}", position, floor);
+            device.Nodes[node.Id] = new DeviceToNode(device, node)
+            {
+                Distance = position.DistanceTo(fartherConsensus),
+                DistVar = 0.25,
+                LastHit = DateTime.UtcNow
+            };
+        }
+
+        var scenario = new Scenario(_configLoader.Config, new MultiFloorMultilateralizer(device, _state), "MultiFloor");
+        scenario.Locate();
+        Assert.That(scenario.Trace?.Outcome, Is.EqualTo(LocatorOutcome.Solved));
+        return (scenario, nearNode, fartherConsensus);
+    }
+
+    [TestCase(null)]
+    [TestCase(0.0)]
+    [TestCase(0.25)]
+    public void Locate_CloseReading_IsNotOverwhelmedByFartherConflictingRanges(double? variance)
+    {
+        var (scenario, nearNode, _) = LocateConflictingRanges(variance);
+
+        // Check the raw physical fit: smoothing and a fitted scale must not hide a large miss.
+        var range = scenario.Fit.DistanceTo(nearNode);
+        Assert.That(range, Is.InRange(0.75, 1.7),
+            "The close range should constrain the fit without snapping the device onto the node");
+        Assert.That(scenario.Error, Is.Not.Null);
+        Assert.That(double.IsFinite(scenario.Error!.Value), Is.True);
+        Assert.That(double.IsFinite(scenario.Scale!.Value), Is.True);
+    }
+
+    [Test]
+    public void Locate_UnstableCloseReading_DoesNotOverrideConsistentFartherRanges()
+    {
+        // A standard deviation of ten metres makes this one-metre reading weak evidence.
+        var (scenario, nearNode, fartherConsensus) = LocateConflictingRanges(100);
+
+        Assert.That(scenario.Fit.DistanceTo(fartherConsensus), Is.LessThan(0.8));
+        Assert.That(scenario.Fit.DistanceTo(nearNode), Is.GreaterThan(3),
+            "Proximity alone must not force an unreliable close reading onto its range circle");
+    }
+
     [Test]
     public void Locate_SingleNode_ProducesNoFix()
     {
