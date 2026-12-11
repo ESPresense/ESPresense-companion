@@ -86,6 +86,7 @@ namespace ESPresense.Services
                     list.Add(entry);
                 }
 
+                var readOnlyBefore = mqtt.IsReadOnly;
                 try
                 {
                     await Set(id, next);
@@ -96,8 +97,10 @@ namespace ESPresense.Services
                     throw;
                 }
 
-                // In read-only mode Set only logged it: no echo will come, so it must not be the next base.
-                if (mqtt.IsReadOnly) Forget(id, entry);
+                // In read-only mode Set only logged it: no echo will come, so it must not be the next base. Checked on
+                // both sides because a config reload can switch the mode mid-publish; erring towards forgetting only
+                // falls back to merging from the cache.
+                if (readOnlyBefore || mqtt.IsReadOnly) Forget(id, entry);
 
                 return next;
             }
