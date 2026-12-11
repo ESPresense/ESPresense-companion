@@ -4,6 +4,7 @@ namespace ESPresense.Events
 {
     public class PreviousDeviceDiscoveredEventArgs : EventArgs
     {
+        public string Component { get; set; } = "device_tracker";
         /// <summary>The full discovery topic, e.g. <c>homeassistant/device_tracker/&lt;discovery id&gt;/config</c>.</summary>
         public required string Topic { get; set; }
 

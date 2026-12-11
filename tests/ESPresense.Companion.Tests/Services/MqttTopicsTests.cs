@@ -44,17 +44,20 @@ public class MqttTopicsTests
     }
 
     [Test]
-    public void Subscriptions_AreUnchangedAndInOrder()
+    public void Subscriptions_IncludeSensorsAndBirthWithoutChangingExistingTopics()
     {
         Assert.That(MqttTopics.Subscriptions("homeassistant"), Is.EqualTo(new[]
         {
+            "espresense/companion/lease/+",
+            "espresense/companion/status",
             "espresense/devices/+/+",
             "espresense/settings/+/config",
             "espresense/rooms/+/+",
             "espresense/rooms/*/+/set",
             "homeassistant/device_tracker/+/config",
+            "homeassistant/sensor/+/config",
+            "homeassistant/status",
             "espresense/companion/+/attributes",
-            "espresense/companion/lease/+",
         }));
     }
 

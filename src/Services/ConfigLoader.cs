@@ -158,7 +158,15 @@ public class ConfigLoader : BackgroundService
         Config config = c ?? new Config();
 
         foreach (var device in config.Devices ?? Enumerable.Empty<ConfigDevice>())
+        {
+            if (device.Sensors && string.IsNullOrWhiteSpace(device.Id))
+                throw new InvalidOperationException("Sensor enrollment requires an explicit device ID");
             device.Id ??= device.GetId();
+            if (device.SensorTimeoutSecs <= 0)
+                throw new InvalidOperationException("sensor_timeout_secs must be positive");
+            if (device.Sensors && device.Id.IndexOfAny(['*', '?', '[', ']', '/', '+', '#']) >= 0)
+                throw new InvalidOperationException("Sensor enrollment requires an explicit device ID without MQTT wildcards or slashes");
+        }
 
         foreach (var node in config.Nodes ?? Enumerable.Empty<ConfigNode>())
             node.Id ??= node.GetId();

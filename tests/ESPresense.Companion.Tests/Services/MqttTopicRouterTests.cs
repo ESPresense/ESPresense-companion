@@ -34,7 +34,7 @@ public class MqttTopicRouterTests
         yield return Case("espresense/companion/telemetry", null);
         yield return Case("espresense/companion/dev-1", null);
         yield return Case("espresense/companion/lease/some-lease", null);
-        yield return Case("homeassistant/sensor/x/config", null);
+        yield return Case("homeassistant/sensor/x/config", new DiscoveryRoute("homeassistant/sensor/x/config", "x", "sensor"));
         yield return Case("homeassistant/device_tracker/x/state", null);
         yield return Case("other/device_tracker/x/config", null);
         yield return Case("ESPRESENSE/rooms/node-1/telemetry", null);

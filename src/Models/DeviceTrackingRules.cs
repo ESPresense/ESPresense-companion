@@ -77,7 +77,7 @@ public sealed class DeviceTrackingRules
                 var glob = Compile(d.Id, logger);
                 if (glob == null) continue;
                 if (glob.Tokens.All(t => t is LiteralToken)) byId.TryAdd(d.Id, d);
-                else idGlobs.Add(glob);
+                else if (d.Track) idGlobs.Add(glob);
             }
 
         var byName = new Dictionary<string, ConfigDevice>(StringComparer.OrdinalIgnoreCase);
@@ -88,7 +88,7 @@ public sealed class DeviceTrackingRules
                 var glob = Compile(d.Name, logger);
                 if (glob == null) continue;
                 if (glob.Tokens.All(t => t is LiteralToken)) byName.TryAdd(d.Name, d);
-                else nameGlobs.Add(glob);
+                else if (d.Track) nameGlobs.Add(glob);
             }
 
         var excludes = (c?.ExcludeDevices ?? [])
@@ -128,10 +128,10 @@ public sealed class DeviceTrackingRules
         if (IsExcluded(id, name)) return TrackDecision.NotTracked;
 
         if (_byId.TryGetValue(id, out var byId))
-            return new TrackDecision(true, string.IsNullOrWhiteSpace(byId.Name) ? null : byId.Name);
+            return new TrackDecision(byId.Track, string.IsNullOrWhiteSpace(byId.Name) ? null : byId.Name);
 
         var hasName = !string.IsNullOrWhiteSpace(name);
-        if (hasName && _byName.ContainsKey(name!)) return new TrackDecision(true);
+        if (hasName && _byName.TryGetValue(name!, out var byName)) return new TrackDecision(byName.Track);
         if (!string.IsNullOrWhiteSpace(id) && _idGlobs.Any(g => g.IsMatch(id))) return new TrackDecision(true);
         if (hasName && _nameGlobs.Any(g => g.IsMatch(name!))) return new TrackDecision(true);
         return TrackDecision.NotTracked;

@@ -161,13 +161,15 @@ internal sealed class NodeSettingHandler(IMqttEventSink sink) : IMqttMessageHand
 /// <summary>A BLE device report from a node. Empty payloads, and messages nobody is subscribed to, are ignored unparsed.</summary>
 internal sealed class DeviceMessageHandler(IMqttEventSink sink) : IMqttMessageHandler<DeviceMessageRoute>
 {
-    public async Task HandleAsync(DeviceMessageRoute route, string? payload)
+    public Task HandleAsync(DeviceMessageRoute route, string? payload) => HandleAsync(route, payload, false);
+
+    public async Task HandleAsync(DeviceMessageRoute route, string? payload, bool retained)
     {
         var handlers = sink.DeviceMessageReceived;
         if (handlers == null || string.IsNullOrEmpty(payload)) return;
 
         var message = MqttPayload.Deserialize<DeviceMessage>(route, payload, "DeviceMessage", "Device message was null after deserialization", "Failed to parse device message");
-        await AsyncEvent.InvokeAllAsync(handlers, new DeviceMessageEventArgs { DeviceId = route.DeviceId, NodeId = route.NodeId, Payload = message }, nameof(IMqttCoordinator.DeviceMessageReceivedAsync));
+        await AsyncEvent.InvokeAllAsync(handlers, new DeviceMessageEventArgs { Retained = retained, DeviceId = route.DeviceId, NodeId = route.NodeId, Payload = message }, nameof(IMqttCoordinator.DeviceMessageReceivedAsync));
     }
 }
 
@@ -220,6 +222,7 @@ internal sealed class DiscoveryHandler(IMqttEventSink sink, Func<string> discove
                 sink.RaisePreviousDeviceDiscovered(new PreviousDeviceDiscoveredEventArgs
                 {
                     Topic = topic,
+                    Component = route.Component,
                     DiscoveryId = route.DiscoveryId,
                     DeviceId = null,
                     AutoDiscover = null
@@ -228,13 +231,24 @@ internal sealed class DiscoveryHandler(IMqttEventSink sink, Func<string> discove
             }
 
             if (!AutoDiscovery.TryDeserialize(topic, payload, out var msg, discoveryTopic(), discoveryLogger) || msg == null)
+            {
+                if (route.Component == "sensor") return Task.CompletedTask; // The sensor namespace is shared with other publishers.
                 throw new MqttMessageProcessingException("Failed to deserialize discovery message", topic, payload, "Discovery");
+            }
+
+            if (AutoDiscovery.DeviceIdFromStateTopic(msg.Component, msg.Message.StateTopic) == null)
+            {
+                // Companion diagnostics also use origin.name=ESPresense Companion, but are not BLE fields.
+                if (route.Component == "sensor") return Task.CompletedTask;
+                throw new MqttMessageProcessingException("Invalid Companion discovery state topic", topic, payload, "Discovery");
+            }
 
             sink.RaisePreviousDeviceDiscovered(new PreviousDeviceDiscoveredEventArgs
             {
                 Topic = topic,
+                Component = msg.Component,
                 DiscoveryId = msg.DiscoveryId,
-                DeviceId = msg.Message?.StateTopic?.Split('/').Last(),
+                DeviceId = AutoDiscovery.DeviceIdFromStateTopic(msg.Component, msg.Message.StateTopic),
                 AutoDiscover = msg
             });
             return Task.CompletedTask;
@@ -259,13 +273,13 @@ internal sealed class MqttMessageHandlers(IMqttEventSink sink, Func<string> disc
 
     private readonly DiscoveryHandler _discovery = new(sink, discoveryTopic, logger, discoveryLogger);
 
-    public Task DispatchAsync(MqttRoute route, string? payload) => route switch
+    public Task DispatchAsync(MqttRoute route, string? payload, bool retained = false) => route switch
     {
         NodeTelemetryRoute r => _telemetry.HandleAsync(r, payload),
         NodeStatusRoute r => _status.HandleAsync(r, payload),
         NodeUpdateErrorRoute r => _updateError.HandleAsync(r, payload),
         NodeSettingRoute r => _nodeSetting.HandleAsync(r, payload),
-        DeviceMessageRoute r => _deviceMessage.HandleAsync(r, payload),
+        DeviceMessageRoute r => _deviceMessage.HandleAsync(r, payload, retained),
         DeviceSettingsRoute r => _deviceSettings.HandleAsync(r, payload),
         DeviceAttributesRoute r => _deviceAttributes.HandleAsync(r, payload),
         DiscoveryRoute r => _discovery.HandleAsync(r, payload),
