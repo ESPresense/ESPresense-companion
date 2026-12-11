@@ -9,6 +9,9 @@ public interface IMqttCoordinator
     // Properties
     string DiscoveryTopic { get; }
 
+    /// <summary>True when nothing may be published: <see cref="EnqueueAsync"/> only logs the intent.</summary>
+    bool IsReadOnly { get; }
+
     // Events
     event Func<DeviceSettingsEventArgs, Task>? DeviceConfigReceivedAsync;
     event Func<DeviceMessageEventArgs, Task>? DeviceMessageReceivedAsync;
