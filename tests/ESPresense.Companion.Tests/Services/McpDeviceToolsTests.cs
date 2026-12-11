@@ -27,6 +27,7 @@ public class McpDeviceToolsTests
     private readonly List<(string topic, string? payload, bool retain)> _published = new();
     private bool _failNextPublish;
     private bool _readOnly;
+    private Action? _onPublish;
 
     [SetUp]
     public async Task Setup()
@@ -38,6 +39,7 @@ public class McpDeviceToolsTests
         _mqtt.Setup(m => m.EnqueueAsync(It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<bool>()))
             .Returns<string, string?, bool>((t, p, r) =>
             {
+                _onPublish?.Invoke();
                 if (_failNextPublish)
                 {
                     _failNextPublish = false;
@@ -338,6 +340,25 @@ public class McpDeviceToolsTests
 
         var p = LastPublished("espresense/settings/beacon:1/config");
         Assert.That((p.Name, p.RefRssi), Is.EqualTo(("Old", (int?)-63)), "a set read-only mode never sent leaked into the next one");
+    }
+
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    public async Task Set_ReadOnlyModeSwitchedMidPublish_IsNotUsedAsTheNextBase(bool before, bool after)
+    {
+        await Stored("beacon:1", new DeviceSettings { Name = "Old", RefRssi = -59 });
+
+        // A config reload flips read-only mode while the publish is in flight: we cannot tell whether it was sent.
+        _readOnly = before;
+        _onPublish = () => _readOnly = after;
+        await _sut.SetDeviceSettings("beacon:1", name: "Maybe");
+        _onPublish = null;
+        _readOnly = false;
+        _published.Clear();
+        await _sut.SetDeviceSettings("beacon:1", rssiAt1m: -63);
+
+        var p = LastPublished("espresense/settings/beacon:1/config");
+        Assert.That((p.Name, p.RefRssi), Is.EqualTo(("Old", (int?)-63)));
     }
 
     [Test]
