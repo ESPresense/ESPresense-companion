@@ -1,7 +1,9 @@
 # Alpha: a PR labelled `alpha` is put on one Home Assistant install when the label is added and
-# again on every push while the label stays. This only creates a GitHub deployment of the PR's
+# again on every push while the label stays. This creates a GitHub deployment of the PR's
 # head commit to environment `alpha`, with the PR's image tag as the task; Crow receives the
-# deployment webhook and runs .crow/alpha.yaml, which does the swap (see scripts/alpha).
+# deployment webhook and runs .crow/alpha.yaml, which does the swap (see scripts/alpha). The job
+# then waits for Crow's verdict on that deployment, so the check on the PR is the swap's result,
+# not just "a deployment was created".
 # Removing the label stops further swaps; the install keeps what it last got until
 # `scripts/alpha off` or the next add-on update.
 name: Alpha
@@ -13,6 +15,11 @@ on:
 permissions:
   deployments: write
 
+# A newer push supersedes the wait on an older one.
+concurrency:
+  group: alpha-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
 jobs:
   deploy:
     # Fork PRs never deploy: they get no image, and their head commit carries their own .crow/alpha.yaml.
@@ -21,6 +28,7 @@ jobs:
       ((github.event.action == 'labeled' && github.event.label.name == 'alpha') ||
        (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'alpha')))
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
       - env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -31,5 +39,40 @@ jobs:
           jq -n --arg ref "$SHA" --arg task "pr-$PR-${SHA:0:7}" --arg desc "PR #$PR" \
             '{ref: $ref, environment: "alpha", task: $task, description: $desc, auto_merge: false,
               required_contexts: [], transient_environment: true, production_environment: false}' |
-            gh api "repos/$GH_REPO/deployments" --silent --input -
-          echo "PR #$PR ${SHA:0:7} -> alpha"
+            gh api "repos/$GH_REPO/deployments" --input - > deployment.json
+          id=$(jq -r .id deployment.json)
+          echo "PR #$PR ${SHA:0:7} -> alpha (deployment $id)"
+
+          # Crow reports on the deployment: pending while it waits for the image (up to 20 minutes)
+          # and swaps, then success or failure. Its first status is a stray "error", so an error only
+          # counts once nothing has followed it for two minutes; silence for five means Crow never
+          # picked the deployment up.
+          start=$(date +%s)
+          while :; do
+            sleep 15
+            now=$(date +%s)
+            latest=$(gh api "repos/$GH_REPO/deployments/$id/statuses" --jq '.[0] // empty | [.state, (.created_at | fromdate), .description] | @tsv') || continue
+            if [ -z "$latest" ]; then
+              [ $((now - start)) -lt 300 ] && continue
+              echo "::error::Crow never reported on deployment $id; the install was not changed."
+              exit 1
+            fi
+            IFS=$'\t' read -r state at desc <<< "$latest"
+            case "$state" in
+              success)
+                echo "Alpha install now runs ${SHA:0:7}."
+                exit 0 ;;
+              failure)
+                echo "::error::Alpha swap failed ($desc); the install was not changed. The Crow log is linked from the deployment on the PR."
+                exit 1 ;;
+              error)
+                if [ $((now - at)) -ge 120 ]; then
+                  echo "::error::Alpha swap errored ($desc); the install was not changed. The Crow log is linked from the deployment on the PR."
+                  exit 1
+                fi ;;
+            esac
+            if [ $((now - start)) -ge 1800 ]; then
+              echo "::error::No result from Crow after 30 minutes (last: $state, $desc)."
+              exit 1
+            fi
+          done
