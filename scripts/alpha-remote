@@ -13,9 +13,13 @@ set -eu
 arg=${1:?usage: alpha-remote <image tag>|off|status}
 image=espresense/espresense-companion
 
-# One swap at a time: two at once could save a PR image as the backup.
+# One swap at a time: two at once could save a PR image as the backup. The lock file is opened for
+# reading only: whoever ran this first owns it, and opening it for writing fails for everyone else
+# (the forced-command user after a run as root), which used to fail the whole swap.
 if command -v flock >/dev/null 2>&1; then
-  exec 9>"${TMPDIR:-/tmp}/companion-alpha.lock"
+  lock="${TMPDIR:-/tmp}/companion-alpha.lock"
+  [ -e "$lock" ] || (umask 022; : > "$lock") 2>/dev/null || true
+  exec 9<"$lock"
   flock 9
 fi
 
