@@ -288,6 +288,9 @@ floors:
 # Coordinates are absolute (same origin as rooms/floors), NOT relative to the room or floor:
 # z must include the floor's base elevation, e.g. a node mounted 1.7m up a wall on a floor
 # whose bounds start at z=3 has point z of 4.7
+# Optional per node: stationary: false for a node that moves (in a car), and calibrate: false to leave
+# a node with an unreliable radio out of automatic calibration while it keeps locating devices.
+# The Nodes page edits this list; saving from there rewrites the section without its comments.
 nodes:
   - name: Master
     point: [3.4, 10.4, 3.4]

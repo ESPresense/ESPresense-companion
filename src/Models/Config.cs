@@ -337,20 +337,31 @@ namespace ESPresense.Models
 
     public partial class ConfigNode
     {
-        [YamlMember(Alias = "name")]
+        // Nulls and the two defaults are left out when the nodes section is written back, so a saved entry
+        // reads like a hand-written one.
+        [YamlMember(Alias = "name", DefaultValuesHandling = DefaultValuesHandling.OmitNull)]
         public string? Name { get; set; }
 
-        [YamlMember(Alias = "id")]
+        [YamlMember(Alias = "id", DefaultValuesHandling = DefaultValuesHandling.OmitNull)]
         public string? Id { get; set; }
 
-        [YamlMember(Alias = "point")]
+        [YamlMember(Alias = "point", DefaultValuesHandling = DefaultValuesHandling.OmitNull)]
         public double[]? Point { get; set; }
 
-        [YamlMember(Alias = "floors")]
+        [YamlMember(Alias = "floors", DefaultValuesHandling = DefaultValuesHandling.OmitNull)]
         public string[]? Floors { get; set; }
 
-        [YamlMember(Alias = "stationary")]
+        [YamlMember(Alias = "stationary", DefaultValuesHandling = DefaultValuesHandling.OmitDefaults)]
+        [System.ComponentModel.DefaultValue(true)]
         public bool Stationary { get; set; } = true;
+
+        /// <summary>
+        /// False keeps this node out of automatic calibration, as a transmitter and as a receiver. Its position,
+        /// tracking and live readings are unaffected.
+        /// </summary>
+        [YamlMember(Alias = "calibrate", DefaultValuesHandling = DefaultValuesHandling.OmitDefaults)]
+        [System.ComponentModel.DefaultValue(true)]
+        public bool Calibrate { get; set; } = true;
 
         public string GetId() => Id ?? Name?.ToSnakeCase()?.ToLower() ?? "none";
     }

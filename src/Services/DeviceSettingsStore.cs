@@ -129,7 +129,7 @@ namespace ESPresense.Services
 
         private static string Payload(DeviceSettings s) => MqttPayloads.DeviceSettings(new DeviceSettings
         {
-            Id = s.Id, Name = s.Name, RefRssi = s.RefRssi, X = s.X, Y = s.Y, Z = s.Z
+            Id = s.Id, Name = s.Name, RefRssi = s.RefRssi, X = s.X, Y = s.Y, Z = s.Z, Calibrate = s.Calibrate
         });
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -187,7 +187,10 @@ namespace ESPresense.Services
                 }
             }
 
+            var calibrated = device.Calibrate;
             DeviceEnricher.ApplySettings(device, settings);
+            // Best-seen R and RMSE were scored on the old set of links.
+            if (device.Calibrate != calibrated) state.ResetCalibrationMetrics();
 
             var anchor = BuildAnchor(settings);
             device.SetAnchor(anchor);

@@ -20,7 +20,7 @@ public class McpDeviceTools(DeviceSettingsStore store, State state)
     private static string Error(string error) => JsonSerializer.Serialize(new { ok = false, error }, Json);
 
     [McpServerTool(Name = "get_device_settings", ReadOnly = true)]
-    [Description("Get a device's stored settings: id (its alias: the id nodes publish it under, if set), originalId (the id the settings are stored under), name, rssi@1m (reference RSSI at 1 m, used to turn RSSI into distance) and the anchor position x/y/z (metres) if it is anchored. A device nodes have seen but with no stored settings returns just id and originalId. tracked says whether Companion is currently tracking (locating) it.")]
+    [Description("Get a device's stored settings: id (its alias: the id nodes publish it under, if set), originalId (the id the settings are stored under), name, rssi@1m (reference RSSI at 1 m, used to turn RSSI into distance), the anchor position x/y/z (metres) if it is anchored, and calibrate (false when the anchor is kept out of automatic calibration; absent means it is used). A device nodes have seen but with no stored settings returns just id and originalId. tracked says whether Companion is currently tracking (locating) it.")]
     public string GetDeviceSettings(
         [Description("Device identifier or alias")] string deviceId)
     {
@@ -47,7 +47,8 @@ public class McpDeviceTools(DeviceSettingsStore store, State state)
         [Description("Anchor X position, metres. An anchor needs x, y and z.")] double? x = null,
         [Description("Anchor Y position, metres")] double? y = null,
         [Description("Anchor Z position (height), metres")] double? z = null,
-        [Description("Remove the anchor position (x, y, z). Cannot be combined with x, y or z.")] bool clearAnchor = false)
+        [Description("Remove the anchor position (x, y, z). Cannot be combined with x, y or z.")] bool clearAnchor = false,
+        [Description("Whether automatic calibration uses this anchored device's known position. False keeps it anchored and visible but leaves its links out of fitting and validation.")] bool? calibrate = null)
     {
         if (string.IsNullOrWhiteSpace(deviceId))
             return Error("deviceId is required.");
@@ -73,6 +74,7 @@ public class McpDeviceTools(DeviceSettingsStore store, State state)
                     X = existing?.X,
                     Y = existing?.Y,
                     Z = existing?.Z,
+                    Calibrate = existing?.Calibrate,
                 };
                 if (name != null) next.Name = name.Length == 0 ? null : name;
                 if (alias != null) next.Id = alias.Length == 0 ? null : alias;
@@ -81,6 +83,8 @@ public class McpDeviceTools(DeviceSettingsStore store, State state)
                 if (y.HasValue) next.Y = y;
                 if (z.HasValue) next.Z = z;
                 if (clearAnchor) next.X = next.Y = next.Z = null;
+                // Stored only when off: an unset value already means "used".
+                if (calibrate.HasValue) next.Calibrate = calibrate.Value ? null : false;
 
                 invalid = Validate(next);
                 return invalid == null ? next : null;

@@ -9,4 +9,6 @@ public class Calibration
     public Dictionary<string, Dictionary<string, CalibrationCell>> Matrix { get; } = new();
     public OptimizerState OptimizerState { get; set; } = new();
     public HashSet<string> Anchored { get; } = new();
+    /// <summary>Display names excluded from automatic calibration; raw links remain visible for diagnosis.</summary>
+    public HashSet<string> Excluded { get; } = new();
 }

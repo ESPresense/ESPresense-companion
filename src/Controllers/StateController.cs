@@ -319,15 +319,13 @@ public class StateController : ControllerBase
             var c = _config.Config;
             if (c == null) return StatusCode(500, new { error = "Config not loaded" });
 
-            // Save a modified copy: the loaded Config is the instance State holds, and only a reload may replace it.
-            var optimization = c.Optimization.Clone();
-            optimization.Enabled = enable;
-            // The section is written back whole. A mode that was removed (legacy, global_absorption) runs
-            // per_node_absorption with a warning at every load, so replace it rather than copy it back. Anything
-            // else is kept as written: a valid mode must survive the save, and a typo should keep its warning.
-            if (OptimizationRunner.IsRemovedMode(optimization.Optimizer))
-                optimization.Optimizer = OptimizationRunner.DefaultMode;
-            await _config.SaveSectionAsync("optimization", optimization);
+            await _config.UpdateOptimizationAsync(optimization =>
+            {
+                optimization.Enabled = enable;
+                // Keep a removed optimizer mode from being copied back by this whole-section save.
+                if (OptimizationRunner.IsRemovedMode(optimization.Optimizer))
+                    optimization.Optimizer = OptimizationRunner.DefaultMode;
+            });
             return Ok(new { autoOptimize = enable });
         }
         catch (Exception ex)

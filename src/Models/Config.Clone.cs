@@ -281,7 +281,8 @@ namespace ESPresense.Models
                 Id = Id,
                 Point = Point?.ToArray(),
                 Floors = Floors?.ToArray(),
-                Stationary = Stationary
+                Stationary = Stationary,
+                Calibrate = Calibrate
             };
         }
     }

@@ -61,10 +61,16 @@ internal static class OptimizationCycle
         IEnumerable<IOptimizer> optimizers,
         Func<string, NodeSettings> readSettings,
         bool dryRun,
-        DateTime at)
+        DateTime at,
+        IReadOnlySet<string>? excluded = null)
     {
         var evalSet = oss.Where(s => !ReferenceEquals(s, os)).ToList();
         if (evalSet.Count == 0) evalSet = oss.ToList();
+        // A caller may already hold snapshots from before the exclusion changed. Fit and judge the
+        // same eligible links even in that case, including dry runs over previously collected history.
+        excluded ??= CalibrationExclusions.None;
+        os = CalibrationExclusions.Filter(os, excluded);
+        evalSet = evalSet.Select(s => CalibrationExclusions.Filter(s, excluded)).ToList();
         var settings = OptimizerGateSettings.From(optimization);
 
         // Freeze the incumbent settings once for the whole cycle. NodeSettingsStore.Get reads whatever the
@@ -121,6 +127,7 @@ internal static class OptimizationCycle
         foreach (var optimizer in optimizers)
         {
             var results = optimizer.Optimize(os, currentSettings).QuantizeForApplication();
+            foreach (var id in results.Nodes.Keys.Where(excluded.Contains).ToArray()) results.Nodes.Remove(id);
             var (corr, rmse, samples) = Score(optimizer.Name, results);
             var composite = Composite(corr, rmse, optimization);
             var score = new OptimizerScore(composite, corr, rmse, samples);

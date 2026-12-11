@@ -45,6 +45,8 @@ public class State
         // Build anything that can fail before touching state, so a bad config can't half-apply.
         var trackingRules = DeviceTrackingRules.FromConfig(c, _loggerFactory.CreateLogger<DeviceTrackingRules>());
 
+        if (!CalibrationExclusions.From(Config?.Nodes).SetEquals(CalibrationExclusions.From(c.Nodes)))
+            ResetCalibrationMetrics();
         Config = c;
         TrackingRules = trackingRules;
         foreach (var cf in c.Floors ?? Enumerable.Empty<ConfigFloor>()) Floors.GetOrAdd(cf.GetId()).Update(c, cf);
@@ -95,6 +97,14 @@ public class State
         }
     }
 
+    /// <summary>
+    /// The ids kept out of automatic calibration right now: nodes with <c>calibrate: false</c> in config.yaml and
+    /// devices whose settings turn it off.
+    /// </summary>
+    public HashSet<string> CalibrationExcluded() => new(
+        Nodes.Values.Where(n => !n.Calibrate).Select(n => n.Id).Concat(Devices.Values.Where(d => !d.Calibrate).Select(d => d.Id)),
+        StringComparer.OrdinalIgnoreCase);
+
     public void ResetCalibrationMetrics()
     {
         lock (_calibrationMetricsLock)
@@ -110,6 +120,7 @@ public class State
     public OptimizationSnapshot ReadMeasures()
     {
         Dictionary<string, OptNode> nodes = new();
+        var excluded = CalibrationExcluded();
         var os = new OptimizationSnapshot
         {
             Timestamp = DateTime.UtcNow
@@ -118,7 +129,7 @@ public class State
             foreach (var (rxId, meas) in txNode.RxNodes)
             {
                 // A node that moves (stationary: false) has no fixed distance to fit, as a receiver or a transmitter.
-                if (meas.Rx == null || !txNode.Stationary || !meas.Rx.Stationary) continue;
+                if (meas.Rx == null || !txNode.Stationary || !meas.Rx.Stationary || excluded.Contains(txId) || excluded.Contains(rxId)) continue;
                 var tx = nodes.GetOrAdd(txId, a => new OptNode { Id = txId, Name = txNode.Name, Location = txNode.Location });
                 var rx = nodes.GetOrAdd(rxId, a => new OptNode { Id = rxId, Name = meas.Rx.Name, Location = meas.Rx.Location });
                 tx.Location = txNode.Location;
@@ -139,7 +150,7 @@ public class State
                 }
             }
 
-        foreach (var device in Devices.Values.Where(d => d.IsAnchored && d.Anchor != null))
+        foreach (var device in Devices.Values.Where(d => d.IsAnchored && d.Anchor != null && !excluded.Contains(d.Id)))
         {
             // Nodes and anchors share one id space here. A device whose id is also a node's would turn that
             // node into an anchor, holding its txRef at a device's rssi@1m in its node-to-node links too.
@@ -157,7 +168,7 @@ public class State
             // Only stationary receivers, as for node-to-node links (DeviceTracker): a node with
             // stationary: false (a car) may have a point configured, but it is only where the node
             // sometimes is, so the anchor's distance to it is unknown.
-            foreach (var deviceNode in device.Nodes.Values.Where(dn => dn.Node is { HasLocation: true, Stationary: true } && dn.Current
+            foreach (var deviceNode in device.Nodes.Values.Where(dn => dn.Node is { HasLocation: true, Stationary: true } && !excluded.Contains(dn.Node.Id) && dn.Current
                                                                        && dn.RefRssi != 0 && double.IsFinite(dn.RefRssi)))
             {
                 var rxNode = deviceNode.Node!;

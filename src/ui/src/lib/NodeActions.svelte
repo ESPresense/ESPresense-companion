@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { apiFetch } from '#lib/api.js';
 	import { gotoDetail } from '#lib/urls.js';
-	import type { Node, NodeSetting, NodeSettingDetails } from '#lib/types.js';
+	import type { Node, NodeConfig, NodeSetting, NodeSettingDetails } from '#lib/types.js';
 	import { getToastStore } from '#lib/toast/toastStore.js';
 	import { showComponent, showConfirm } from '#lib/modal/modalStore.js';
 	import { updateMethod, firmwareSource, flavor, version, artifact, flavorNames, firmwareTypes, getFirmwareUrl } from '#lib/firmware.js';
@@ -39,12 +39,13 @@
 	async function onDelete(node: Node) {
 		const confirmed = await showConfirm({
 			title: 'Delete Node',
-			body: `Are you sure you want to delete ${node.name || node.id}?`
+			body: node.sourceType === 'Config' ? `Are you sure you want to delete ${node.name || node.id}? This also removes it from config.yaml.` : `Are you sure you want to delete ${node.name || node.id}?`
 		});
 
 		if (!confirmed) return;
 
 		try {
+			if (node.sourceType === 'Config') await apiFetch(`/api/node/${encodeURIComponent(node.id)}/config`, { method: 'DELETE' });
 			await apiFetch(`/api/node/${encodeURIComponent(node.id)}`, { method: 'DELETE' });
 
 			toastStore.trigger({
@@ -154,11 +155,14 @@
 		loadingEdit = true;
 
 		try {
-			const nodeSettingsDetails = await apiFetch<NodeSettingDetails>(`/api/node/${encodeURIComponent(row.id)}`);
+			// A node config.yaml doesn't list yet starts from what it reports; saving adds its entry.
+			const nodeConfig: NodeConfig = row.sourceType === 'Config' ? await apiFetch<NodeConfig>(`/api/node/${encodeURIComponent(row.id)}/config`) : { id: row.id, name: row.name || null, point: null, floors: null, stationary: true, calibrate: true };
 
-			if (!nodeSettingsDetails.settings) {
-				// Create default settings if none exist
-				const defaultSettings: NodeSetting = {
+			// The node's own settings can only be changed while it is there to receive them.
+			let nodeSetting: NodeSetting | null = null;
+			if (row.online) {
+				const details = await apiFetch<NodeSettingDetails>(`/api/node/${encodeURIComponent(row.id)}`);
+				nodeSetting = details.settings ?? {
 					id: row.id,
 					name: row.name || null,
 					updating: { autoUpdate: null, prerelease: null },
@@ -167,13 +171,9 @@
 					filtering: { includeIds: null, excludeIds: null, maxDistance: null, skipDistance: null, skipMs: null },
 					calibration: { rxRefRssi: null, rxOffsetRssi: null, absorption: null, txRefRssi: null }
 				};
-				nodeSettingsDetails.settings = defaultSettings;
-				console.warn(`Node settings for ${row.id} not found in API response, using defaults.`);
 			}
 
-			const nodeSetting: NodeSetting = nodeSettingsDetails.settings;
-
-			showComponent(NodeSettingsModal, { nodeSetting });
+			showComponent(NodeSettingsModal, { nodeConfig, configId: row.id, nodeSetting });
 		} catch (ex) {
 			console.error('Error fetching node settings for modal:', ex);
 			const errorMessage = ex instanceof Error ? `Error loading node settings: ${ex.message}` : 'An unknown error occurred while loading node settings.';
@@ -189,23 +189,23 @@
 </script>
 
 <div class="flex gap-1">
-	{#if row.online}
-		<button
-			class="btn btn-sm preset-filled-primary-500"
-			onclick={(e) => {
-				e.stopPropagation();
-				handleEdit();
-			}}
-			disabled={loadingEdit}
-			aria-label="Edit node settings"
-		>
-			{#if loadingEdit}
-				<span class="loading loading-spinner loading-xs" aria-hidden="true"></span>
-			{:else}
-				Edit
-			{/if}
-		</button>
+	<button
+		class="btn btn-sm preset-filled-primary-500"
+		onclick={(e) => {
+			e.stopPropagation();
+			handleEdit();
+		}}
+		disabled={loadingEdit}
+		aria-label="Edit node"
+	>
+		{#if loadingEdit}
+			<span class="loading loading-spinner loading-xs" aria-hidden="true"></span>
+		{:else}
+			Edit
+		{/if}
+	</button>
 
+	{#if row.online}
 		<button
 			class="btn btn-sm preset-filled-secondary-500"
 			onclick={(e) => {
@@ -225,19 +225,16 @@
 			<button onclick={(e) => onRestart(row)} class="btn btn-sm preset-filled-warning-500" aria-label="Restart node"> Restart </button>
 		{/if}
 	{:else}
-		{#if row.sourceType === 'Config'}
-			<button disabled class="btn btn-sm preset-filled-surface-500 disabled:pointer-events-none disabled:cursor-not-allowed" aria-label="Config-defined node cannot be deleted" title="This node is defined in config.yaml and cannot be deleted from the UI">Delete</button>
-		{:else}
-			<button
-				onclick={(e) => {
-					e.preventDefault();
-					onDelete(row);
-				}}
-				class="btn btn-sm preset-filled-error-500"
-				aria-label="Delete node"
-			>
-				Delete
-			</button>
-		{/if}
+		<button
+			onclick={(e) => {
+				e.preventDefault();
+				e.stopPropagation();
+				onDelete(row);
+			}}
+			class="btn btn-sm preset-filled-error-500"
+			aria-label="Delete node"
+		>
+			Delete
+		</button>
 	{/if}
 </div>
