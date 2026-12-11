@@ -80,6 +80,8 @@ public class MqttCoordinator : IMqttCoordinator, IMqttEventSink, IDisposable
 
     public string DiscoveryTopic => _connection.DiscoveryTopic;
 
+    public bool IsReadOnly => _connection.IsReadOnly;
+
     /// <summary>
     /// The user's mqtt section if it names a host; otherwise the Supervisor broker with the user's
     /// client-side settings (client_id, read_only, discovery_topic) applied, so read_only still holds

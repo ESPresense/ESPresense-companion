@@ -26,6 +26,7 @@ public class McpDeviceToolsTests
     private McpDeviceTools _sut = null!;
     private readonly List<(string topic, string? payload, bool retain)> _published = new();
     private bool _failNextPublish;
+    private bool _readOnly;
 
     [SetUp]
     public async Task Setup()
@@ -45,6 +46,8 @@ public class McpDeviceToolsTests
                 _published.Add((t, p, r));
                 return Task.CompletedTask;
             });
+
+        _mqtt.SetupGet(m => m.IsReadOnly).Returns(() => _readOnly);
 
         _configDir = Path.Combine(TestContext.CurrentContext.WorkDirectory, "mcp-dev", Guid.NewGuid().ToString());
         Directory.CreateDirectory(_configDir);
@@ -319,6 +322,22 @@ public class McpDeviceToolsTests
         Assert.That(failed.GetProperty("error").GetString(), Does.Contain("broker down"));
         var p = LastPublished("espresense/settings/beacon:1/config");
         Assert.That((p.Name, p.RefRssi), Is.EqualTo(("Old", (int?)-63)), "a set that never published must not be merged into the next");
+    }
+
+    [Test]
+    public async Task Set_InReadOnlyMode_IsNotUsedAsTheNextBase()
+    {
+        await Stored("beacon:1", new DeviceSettings { Name = "Old", RefRssi = -59 });
+
+        // Read-only mode: EnqueueAsync returns normally but nothing is sent, so no echo will ever come.
+        _readOnly = true;
+        await _sut.SetDeviceSettings("beacon:1", name: "Unsent");
+        _readOnly = false;
+        _published.Clear();
+        await _sut.SetDeviceSettings("beacon:1", rssiAt1m: -63);
+
+        var p = LastPublished("espresense/settings/beacon:1/config");
+        Assert.That((p.Name, p.RefRssi), Is.EqualTo(("Old", (int?)-63)), "a set read-only mode never sent leaked into the next one");
     }
 
     [Test]

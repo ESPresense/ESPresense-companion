@@ -92,11 +92,12 @@ namespace ESPresense.Services
                 }
                 catch
                 {
-                    lock (_unconfirmed)
-                        if (_unconfirmed.TryGetValue(id, out var list) && list.Remove(entry) && list.Count == 0)
-                            _unconfirmed.Remove(id);
+                    Forget(id, entry);
                     throw;
                 }
+
+                // In read-only mode Set only logged it: no echo will come, so it must not be the next base.
+                if (mqtt.IsReadOnly) Forget(id, entry);
 
                 return next;
             }
@@ -104,6 +105,13 @@ namespace ESPresense.Services
             {
                 _patchLock.Release();
             }
+        }
+
+        private void Forget(string id, (string payload, DeviceSettings settings) entry)
+        {
+            lock (_unconfirmed)
+                if (_unconfirmed.TryGetValue(id, out var list) && list.Remove(entry) && list.Count == 0)
+                    _unconfirmed.Remove(id);
         }
 
         private void Confirm(string id, DeviceSettings received)
@@ -136,10 +144,15 @@ namespace ESPresense.Services
                 var droppedAlias = previous?.Id != null && previous.Id != arg.Payload.Id
                     && _storeByAlias.TryRemove(new KeyValuePair<string, DeviceSettings>(previous.Id, previous));
 
-                _storeById.AddOrUpdate(arg.DeviceId, _ => arg.Payload, (_, _) => arg.Payload);
-                if (arg.Payload.Id != null) _storeByAlias.AddOrUpdate(arg.Payload.Id, _ => arg.Payload, (_, _) => arg.Payload);
+                // Under the lock Patch picks its base with, so it never sees the new settings while the pending
+                // patches they supersede are still there.
+                lock (_unconfirmed)
+                {
+                    _storeById.AddOrUpdate(arg.DeviceId, _ => arg.Payload, (_, _) => arg.Payload);
+                    if (arg.Payload.Id != null) _storeByAlias.AddOrUpdate(arg.Payload.Id, _ => arg.Payload, (_, _) => arg.Payload);
+                    Confirm(arg.DeviceId, arg.Payload);
+                }
                 ApplyToDevice(arg.DeviceId, arg.Payload);
-                Confirm(arg.DeviceId, arg.Payload);
 
                 // Nodes now report this device under its new id, so the old alias and the raw key are dead and
                 // their Home Assistant entities would linger forever.
