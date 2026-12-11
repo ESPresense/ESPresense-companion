@@ -100,6 +100,13 @@ public class DeviceSensorServiceTests
     }
 
     [Test]
+    public async Task SensorCreatedDevice_IsQueuedForTrackingEvaluation()
+    {
+        await Report();
+        Assert.That(_state.Devices[Id].Check, Is.True);
+    }
+
+    [Test]
     public async Task DifferentGoveesRemainSeparate()
     {
         const string second = "name:gvh5105_3d93";

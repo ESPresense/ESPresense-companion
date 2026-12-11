@@ -159,6 +159,8 @@ public class ConfigLoader : BackgroundService
 
         foreach (var device in config.Devices ?? Enumerable.Empty<ConfigDevice>())
         {
+            if (device.Sensors && string.IsNullOrWhiteSpace(device.Id))
+                throw new InvalidOperationException("Sensor enrollment requires an explicit device ID");
             device.Id ??= device.GetId();
             if (device.SensorTimeoutSecs <= 0)
                 throw new InvalidOperationException("sensor_timeout_secs must be positive");

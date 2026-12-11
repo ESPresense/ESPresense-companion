@@ -80,7 +80,6 @@ public class MqttCoordinator : IMqttCoordinator, IMqttEventSink, IDisposable
     }
 
     public long ConnectionVersion => _connection.ConnectionVersion;
-    public bool IsReadOnly => _connection.IsReadOnly;
     public event Func<IMqttClient, Task>? PreparingConnectionAsync;
 
     public string DiscoveryTopic => _connection.DiscoveryTopic;
