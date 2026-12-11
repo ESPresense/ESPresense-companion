@@ -122,7 +122,7 @@ public sealed class DeviceSensorService : BackgroundService
         if (config == null) return Task.CompletedTask;
         if (!_devices.TryGetValue(args.DeviceId, out var sensor))
         {
-            var device = _state.Devices.GetOrAdd(args.DeviceId, id => new Device(id, null, TimeSpan.FromSeconds(_state.Config?.Timeout ?? 30)));
+            var device = _state.Devices.GetOrAdd(args.DeviceId, id => new Device(id, null, TimeSpan.FromSeconds(_state.Config?.Timeout ?? 30)) { Check = true });
             sensor = new SensorDevice(device);
             _devices.Add(args.DeviceId, sensor);
         }

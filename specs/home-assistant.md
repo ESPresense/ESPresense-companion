@@ -142,7 +142,9 @@ devices:
     track: false
     sensors: true
     sensor_timeout_secs: 300
-``` Sensor enrollment is independent of location tracking and requires neither an anchor nor mapped receiver coordinates. Sensor enrollment does not enable location tracking. Apply exclusion rules to sensor enrollment.
+```
+
+Sensor enrollment is independent of location tracking and requires neither an anchor nor mapped receiver coordinates. Sensor enrollment does not enable location tracking. Apply exclusion rules to sensor enrollment.
 
 Disabling location tracking removes the tracker entity and leaves enrolled sensors intact. Disabling sensors removes sensor entities and leaves an eligible tracker intact. An enrolled sensor field is discovered when its first valid value arrives, including zero. Missing fields and temporary expiry do not delete discovery.
 
