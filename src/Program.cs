@@ -86,6 +86,7 @@ builder.Services.AddMcpServer(options =>
     .WithTools<McpResources>()
     .WithTools<McpOptimizerTools>()
     .WithTools<McpCalibrationParticipationTools>()
+    .WithTools<McpDeviceTools>()
     .WithHttpTransport();
 
 var app = builder.Build();
