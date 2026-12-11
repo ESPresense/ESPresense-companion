@@ -20,7 +20,7 @@ scores exactly those:
 | `espresense/companion/{id}/attributes` | JSON with `x`, `y`, `z`, `confidence`, `fixes`, `best_scenario`, `last_seen` | Position error, wrong floor, jitter |
 
 If a number in the block cannot be reproduced from a capture of those two topics plus the robot's
-position, it does not belong in the block. `GET /api/device/{id}/explain` is a supplement: it says
+position (also on MQTT, see below), it does not belong in the block. `GET /api/device/{id}/explain` is a supplement: it says
 why a fix came out as it did (per-scenario results, which readings were used), and it is where to
 look after the block shows a problem.
 
@@ -30,6 +30,35 @@ Two details of the payloads matter when scoring:
   `z` as 0.
 - Attributes are published only while there is a position to report, so a gap in them is itself a
   result. Count it; do not skip it.
+
+## Ground truth: Surveyor, on the same broker
+
+[Surveyor](https://github.com/ESPresense/surveyor) publishes the robot's own position to MQTT
+while it moves. Its pose bridge reads the position from Home Assistant and republishes it every
+10 s, and sooner when it changes:
+
+```
+<pose topic>   {"robot": {"position": {"x": <mm>, "y": <mm>}, "angle": <degrees>}}
+```
+
+Run it for the whole tour and subscribe to its topic in the same capture. Truth and Companion's
+answer then arrive through one subscriber and are stamped by one clock, in one file, and scoring
+needs nothing but that file. This has been tried: a 25 s capture with the robot docked held 2 pose
+messages, 25 attributes messages and 67 raw readings for the beacon.
+
+Three limits to design around:
+
+- **The pose lags while the robot moves**, because it comes through the vendor's cloud. Score only
+  while the pose has been unchanged for 20 s, which the dwell guarantees.
+- **The pose is in the robot's own frame.** Converting it to the floorplan needs a transform that
+  describes a home, so it stays with the install (see Scoring).
+- **A missing pose is a failed run.** If the pose topic goes quiet for more than 30 s during a
+  dwell, discard that stop.
+
+Surveyor should run as a Home Assistant add-on, the way Companion does: it already depends on Home
+Assistant for the robot's position and on the same broker, and an add-on keeps the route, the
+transform and the access token with the install they describe. Today it is a set of scripts run by
+hand. Until the add-on exists, start the pose bridge by hand for the length of a run.
 
 ## When a PR needs one
 
@@ -62,20 +91,20 @@ run, say so.
 2. **Let it warm up for 10 minutes.** A restart empties every device's readings and filter state.
 3. **Check the starting conditions.** Robot docked and charged, beacon seen by at least four nodes,
    doors in their usual positions, nobody carrying the stationary devices around.
-4. **Start the capture.** Subscribe to the state and attributes topics of the beacon and of a
-   fixed list of devices that do not move (anchors, plus tags and sensors left in place), and write
-   every message with its arrival time. Subscribe to `espresense/devices/{id}/+` for the same
+4. **Start Surveyor's pose bridge and the capture.** Subscribe to the pose topic, and to the state
+   and attributes topics of the beacon and of a fixed list of devices that do not move (anchors,
+   plus tags and sensors left in place), and write every message with its arrival time. Subscribe to `espresense/devices/{id}/+` for the same
    devices as well: those are the raw readings, kept for replay and never scored. Keep the capture
    running for the whole tour.
 
    ```bash
-   mosquitto_sub -h <broker> -F '%U %t %p' \
+   mosquitto_sub -h <broker> -F '%U %t %p' -t '<pose topic>' \
      -t 'espresense/companion/<id>' -t 'espresense/companion/<id>/attributes' \
      -t 'espresense/devices/<id>/+' > capture.txt     # repeat the three -t for each device
    ```
 
 5. **Drive the route.** For each stop: send the robot there (travel only, never a cleaning run),
-   wait for it to arrive, then stay for 60 s, logging the robot's own position every 2.5 s.
+   wait for it to arrive, then stay for 60 s. The robot's position is already in the capture.
    Finish with the same 60 s on the dock. Optionally poll the beacon's `/explain` during each
    dwell, for diagnosis.
 6. **Score it** with the rules below.
@@ -97,8 +126,8 @@ A run takes about 20 minutes, 15 of them unattended.
 
 ## Scoring
 
-Truth is the robot's reported position, converted to floorplan coordinates with a transform fitted
-from geometry (the robot's map against the room polygons). Never fit that transform from RSSI: it
+Truth is the robot's position from Surveyor's pose topic, converted to floorplan coordinates with a
+transform fitted from geometry (the robot's map against the room polygons). Never fit that transform from RSSI: it
 would hide the errors being measured.
 
 Every row except anchor error is computed from the captured state and attributes messages. Robot
@@ -118,8 +147,18 @@ message by how long it stayed current.
 | Room changes per device-hour | Messages on the stationary devices' state topics whose value differs from the one before, divided by the device-hours captured. This is exactly the number of state changes Home Assistant records |
 | Time not placed | Share of the captured time a stationary device's state was `not_home` or a bare floor name |
 | Stationary jitter | Median over stationary devices of the median distance of the published position from that device's own median position |
-| Anchor error | Median 3D error of the raw fit for anchors, replayed from the captured readings. The one row not taken from the published topics: an anchored device publishes its anchor's position, so its messages say nothing about the solver |
+| Anchor error | Median 3D error of the raw fit for anchors, replayed from the captured readings. The one row not taken from the published topics: an anchored device publishes its anchor's position, so its messages say nothing about the solver. See below |
 | Solve errors | Locator errors logged during the run |
+
+### Anchors need a message of their own
+
+An anchor is a device whose true position is already known, which makes every anchor a permanent
+ground-truth point that needs no robot. Companion solves a position for it and then discards the
+result, publishing the anchor's configured position instead. Publishing how far the solved
+position landed from the configured one, on a topic of its own so the Home Assistant attributes
+contract is untouched, would move the anchor error row onto MQTT with the rest. It would also let
+that row be collected for hours, not for one tour. That message does not exist yet; until it does,
+anchor error comes from replay.
 
 ## The block
 
@@ -193,8 +232,10 @@ average but changes room every few seconds breaks automations.
 
 Not built yet. What it needs:
 
-- the route, the transform and the stationary device list kept with the install, outside this
-  repository, because they describe a home;
+- Surveyor packaged as a Home Assistant add-on that holds the route, the transform and the
+  stationary device list (they describe a home, so they stay out of this repository), publishes
+  the robot's position, and can drive the route;
+- the anchor message described under Scoring;
 - one command that runs steps 4 to 7 and prints the block from the capture alone, so the same
   scorer can be pointed at any saved capture;
 - a runner that can reach the install and the robot, triggered by the `alpha` deployment
