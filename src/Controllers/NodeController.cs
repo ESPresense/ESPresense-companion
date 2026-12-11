@@ -82,7 +82,7 @@ public class NodeController(
     [HttpGet("{id}/config")]
     public ActionResult<NodeConfig> GetConfig(string id)
     {
-        var entry = config.Config?.Nodes.FirstOrDefault(n => Is(n, id));
+        var entry = config.Config?.Nodes?.FirstOrDefault(n => Is(n, id));
         return entry == null ? NotFound() : NodeConfig.From(entry);
     }
 
@@ -147,7 +147,7 @@ public class NodeController(
     [HttpDelete("{id}/config")]
     public async Task<IActionResult> DeleteConfig(string id)
     {
-        if (config.Config?.Nodes.Any(n => Is(n, id)) != true) return NotFound();
+        if (config.Config?.Nodes?.Any(n => Is(n, id)) != true) return NotFound();
         await config.UpdateNodesAsync(nodes => nodes.RemoveAll(n => Is(n, id)));
         state.Nodes.TryRemove(id, out _);
         logger.LogInformation("Removed node {id} from config.yaml", LogSanitizer.Strip(id));

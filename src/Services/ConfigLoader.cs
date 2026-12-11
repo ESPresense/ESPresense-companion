@@ -210,7 +210,8 @@ public class ConfigLoader : BackgroundService
     /// </summary>
     public Task UpdateNodesAsync(Action<List<ConfigNode>> update) => UpdateAsync(config =>
     {
-        var nodes = config.Nodes.Select(n => n.Clone()).ToList();
+        // A bare `nodes:` key with nothing under it loads as null.
+        var nodes = (config.Nodes ?? Array.Empty<ConfigNode>()).Select(n => n.Clone()).ToList();
         update(nodes);
 
         var duplicate = nodes.GroupBy(n => n.GetId(), StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
@@ -241,7 +242,8 @@ public class ConfigLoader : BackgroundService
     /// <summary>
     /// Replaces the top-level <paramref name="sectionName"/> in <paramref name="text"/> with
     /// <paramref name="sectionYaml"/>, or appends it when the file has none. The section runs from its key through
-    /// its last line of content: indented lines, and list items written at column 0 (<c>- name: x</c>). Blank and
+    /// its last line of content: indented lines, list items written at column 0 (<c>- name: x</c>), and the
+    /// column-0 bracket that closes a list or map written over several lines (<c>nodes: [</c> ... <c>]</c>). Blank and
     /// comment lines in between are part of it, but trailing ones are left where they are, since they usually
     /// introduce the next section.
     /// </summary>
@@ -266,7 +268,8 @@ public class ConfigLoader : BackgroundService
             if (content.Length == 0 || content[0] == '#') continue; // kept only if section content follows
             var indented = content.Length < line.Length;
             var listItem = line == "-" || line.StartsWith("- ");
-            if (!indented && !listItem) break;
+            var closer = line[0] is ']' or '}';
+            if (!indented && !listItem && !closer) break;
             end = lineStart + line.Length;
         }
 

@@ -116,6 +116,18 @@ public class NodeConfigTests
     }
 
     [Test]
+    public async Task AnEmptyNodesKey_StillAllowsAddingReadingAndDeleting()
+    {
+        await using var fx = await YamlStateFixture.LoadAsync("nodes:\n# - name: Office\ntimeout: 30\n");
+        var sut = Controller(fx);
+
+        Assert.That(sut.GetConfig("office").Result, Is.TypeOf<NotFoundResult>());
+        Assert.That(await sut.DeleteConfig("office"), Is.TypeOf<NotFoundResult>());
+        Assert.That((await sut.AddConfig(new NodeController.NodeConfig { Name = "Office" })).Value!.Id, Is.EqualTo("office"));
+        Assert.That(fx.State.Config!.Timeout, Is.EqualTo(30));
+    }
+
+    [Test]
     public async Task Post_AddsANodeButNeverReplacesOne()
     {
         await using var fx = await YamlStateFixture.LoadAsync(Yaml);
@@ -177,6 +189,7 @@ public class NodeConfigTests
     [TestCase("timeout: 30\nnodes:\n  - name: A\n  # - name: later\n", "timeout: 30\nnodes: []\n  # - name: later\n", TestName = "Trailing comments stay")]
     [TestCase("nodes: [{name: A}]\n---\n", "nodes: []\n---\n", TestName = "A document marker is not a list item")]
     [TestCase("timeout: 30\n", "timeout: 30\n\nnodes: []\n", TestName = "A missing section is appended")]
+    [TestCase("nodes: [\n  {name: A}\n]\ntimeout: 30\n", "nodes: []\ntimeout: 30\n", TestName = "A list closed at column 0 goes with its bracket")]
     public void ReplaceSection(string text, string expected)
     {
         Assert.That(ConfigLoader.ReplaceSection(text, "nodes", "nodes: []"), Is.EqualTo(expected));

@@ -21,7 +21,9 @@
 	// Local copies taken once, so Cancel leaves what was passed in untouched.
 	const original = untrack(() => ({ config: nodeConfig, settings: nodeSetting, isNew: configId == null }));
 	let localConfig: NodeConfig = $state(JSON.parse(JSON.stringify(original.config)));
-	let position = $state({ x: original.config.point?.[0] ?? null, y: original.config.point?.[1] ?? null, z: original.config.point?.[2] ?? null });
+	// A position written short in config.yaml (point: [1, 2]) loads with the rest as 0; show it the same way.
+	const point = original.config.point?.length ? [0, 1, 2].map((i) => original.config.point![i] ?? 0) : null;
+	let position = $state({ x: point?.[0] ?? null, y: point?.[1] ?? null, z: point?.[2] ?? null });
 	let localSettings: NodeSetting | null = $state(original.settings ? JSON.parse(JSON.stringify(original.settings)) : null);
 	let isSaving = $state(false);
 
