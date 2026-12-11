@@ -9,6 +9,28 @@ This complements [the simulated baseline](accuracy.md), which cannot see what re
 The robot is a measuring instrument for maintainers: it supplies ground truth to a few centimetres.
 Nothing in Companion depends on having one.
 
+## What is measured: the MQTT messages
+
+Home Assistant never sees Companion's internals. It sees two retained topics per device, and a run
+scores exactly those:
+
+| Topic | Payload | Used for |
+| --- | --- | --- |
+| `espresense/companion/{id}` | The room name, or the floor name when no room contains the fix, or `not_home` | Right room, room changes |
+| `espresense/companion/{id}/attributes` | JSON with `x`, `y`, `z`, `confidence`, `fixes`, `best_scenario`, `last_seen` | Position error, wrong floor, jitter |
+
+If a number in the block cannot be reproduced from a capture of those two topics plus the robot's
+position, it does not belong in the block. `GET /api/device/{id}/explain` is a supplement: it says
+why a fix came out as it did (per-scenario results, which readings were used), and it is where to
+look after the block shows a problem.
+
+Two details of the payloads matter when scoring:
+
+- A coordinate that is exactly zero is left out of the attributes JSON. Read a missing `x`, `y` or
+  `z` as 0.
+- Attributes are published only while there is a position to report, so a gap in them is itself a
+  result. Count it; do not skip it.
+
 ## When a PR needs one
 
 Anything that can move a fix or change a reported room: locators, weighting, filtering and
@@ -40,12 +62,22 @@ run, say so.
 2. **Let it warm up for 10 minutes.** A restart empties every device's readings and filter state.
 3. **Check the starting conditions.** Robot docked and charged, beacon seen by at least four nodes,
    doors in their usual positions, nobody carrying the stationary devices around.
-4. **Start recording the stationary devices.** Poll `GET /api/device/{id}/explain` every 5 s for a
-   fixed list of devices that do not move (anchors, plus tags and sensors left in place). Keep it
+4. **Start the capture.** Subscribe to the state and attributes topics of the beacon and of a
+   fixed list of devices that do not move (anchors, plus tags and sensors left in place), and write
+   every message with its arrival time. Subscribe to `espresense/devices/{id}/+` for the same
+   devices as well: those are the raw readings, kept for replay and never scored. Keep the capture
    running for the whole tour.
+
+   ```bash
+   mosquitto_sub -h <broker> -F '%U %t %p' \
+     -t 'espresense/companion/<id>' -t 'espresense/companion/<id>/attributes' \
+     -t 'espresense/devices/<id>/+' > capture.txt     # repeat the three -t for each device
+   ```
+
 5. **Drive the route.** For each stop: send the robot there (travel only, never a cleaning run),
-   wait for it to arrive, then poll the beacon's `/explain` and the robot's own position every
-   2.5 s for 60 s. Finish with the same 60 s on the dock.
+   wait for it to arrive, then stay for 60 s, logging the robot's own position every 2.5 s.
+   Finish with the same 60 s on the dock. Optionally poll the beacon's `/explain` during each
+   dwell, for diagnosis.
 6. **Score it** with the rules below.
 7. **Post the block** as a PR comment and keep the raw recording.
 8. **Put the release back** with `scripts/alpha off`, unless the PR is staying on for a soak.
@@ -69,28 +101,33 @@ Truth is the robot's reported position, converted to floorplan coordinates with 
 from geometry (the robot's map against the room polygons). Never fit that transform from RSSI: it
 would hide the errors being measured.
 
-Robot rows use the position and room Companion reports for the beacon (the smoothed one users
-see), from 20 s after arrival to the end of the dwell.
+Every row except anchor error is computed from the captured state and attributes messages. Robot
+rows use the beacon's messages from 20 s after arrival to the end of the dwell; the retained value
+in force at the start of that window counts as the first one. When a stop is quiet, a position
+that was published once and never changed still stands for the whole window, so weight each
+message by how long it stayed current.
 
 | Row | Definition |
 | --- | --- |
 | Stops scored | Stops reached, out of the route's total |
-| Median error | Median over stops of each stop's median horizontal error |
+| Median error | Median over stops of each stop's median horizontal error, from `x` and `y` in the attributes |
 | Worst 10% | 90th percentile of horizontal error over every scored fix |
-| Right room | Stops where the most-reported room is the room that contains the robot |
-| Wrong floor | Share of scored fixes placed on a floor the robot is not on |
+| Right room | Stops where the state topic held the room that contains the robot for most of the window |
+| Wrong floor | Share of the scored time in which `z` falls within a floor the robot is not on |
 | Near-node error | Median error on the dock, which sits beside a node |
-| Room changes per device-hour | Changes of reported floor or room across the stationary devices, divided by the device-hours recorded |
-| Stationary jitter | Median over stationary devices of the median distance from each device's own median position |
-| Anchor error | Median 3D error of the raw fit for anchors, replayed from the recording (an anchored device reports its anchor, so its live position says nothing) |
+| Room changes per device-hour | Messages on the stationary devices' state topics whose value differs from the one before, divided by the device-hours captured. This is exactly the number of state changes Home Assistant records |
+| Time not placed | Share of the captured time a stationary device's state was `not_home` or a bare floor name |
+| Stationary jitter | Median over stationary devices of the median distance of the published position from that device's own median position |
+| Anchor error | Median 3D error of the raw fit for anchors, replayed from the captured readings. The one row not taken from the published topics: an anchored device publishes its anchor's position, so its messages say nothing about the solver |
 | Solve errors | Locator errors logged during the run |
 
 ## The block
 
 Post exactly this shape, so blocks can be compared by eye now and parsed by a check later. The
 example is the trial run that led to this procedure. It used a 50 s dwell and scored a stop the
-robot ended 0.6 m short of, so treat it as an illustration of the format, not as the first entry in
-the series.
+robot ended 0.6 m short of, and it was taken by polling `/explain`, not from the MQTT capture this
+page now specifies. Treat it as an illustration of the format, not as the first entry in the
+series.
 
 ```markdown
 <!-- robot-run v1 -->
@@ -107,6 +144,7 @@ the series.
 | Wrong floor | 21% |
 | Near-node error | 0.29 m |
 | Room changes per device-hour | 67 (10 devices, 2.3 device-hours) |
+| Time not placed | not measured |
 | Stationary jitter | 0.46 m |
 | Anchor error | 1.9 m (4 anchors) |
 | Solve errors | 0 |
@@ -136,8 +174,8 @@ smallest differences worth acting on:
 Replace that table with measured figures once they exist.
 
 When two PRs are closer than that and the choice matters, replay instead of rerunning. The
-recording holds every reading the locator was given, so both builds can be fed the same input and
-the difference is then exact. That is the tie-breaker, and it is how the first run established
+capture holds every reading the locator was given (`espresense/devices/{id}/+`), so both builds
+can be fed the same input and the difference is then exact. That is the tie-breaker, and it is how the first run established
 that a 0.02 m difference in median error was nothing while a fourfold difference in room changes
 on one device was real.
 
@@ -157,7 +195,8 @@ Not built yet. What it needs:
 
 - the route, the transform and the stationary device list kept with the install, outside this
   repository, because they describe a home;
-- one command that runs steps 4 to 7 and prints the block;
+- one command that runs steps 4 to 7 and prints the block from the capture alone, so the same
+  scorer can be pointed at any saved capture;
 - a runner that can reach the install and the robot, triggered by the `alpha` deployment
   succeeding;
 - a stored block for `main`, refreshed on a schedule, for the check to compare against;
