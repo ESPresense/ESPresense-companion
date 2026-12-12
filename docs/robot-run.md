@@ -53,8 +53,9 @@ Assistant map camera's `vacuum_position`. No installed service or Home Assistant
 
 In a fresh private directory, put the beacon ID and stationary device IDs in `ids`, one per
 line. Use the IDs from the published topics. Include anchors for diagnostics and unanchored
-stationary tags for stability. If collecting [anchor exports](#anchor-diagnostics), start
-those captures now.
+stationary tags for stability. Save the expected anchor IDs separately in a fixed order so
+even silent anchors have a place in the results. If collecting [anchor exports](#anchor-diagnostics),
+start those captures now.
 
 Use Bash with the Mosquitto clients installed. Set `broker` (hostname), `ha_url` (base URL),
 `camera` (map entity ID) and `surveyor` (checkout directory). Export `HA_TOKEN` privately.
@@ -93,15 +94,17 @@ mark() {
 
 1. Check `capture.txt` for each device's state, live beacon attributes (flag 0), readings from
    at least four nodes and a pose that matches the dock. The bridge polls every 5 s and repeats
-   the last known pose roughly every 10 s. A heartbeat alone cannot prove the cloud map is
-   current. Confirm the position changes when the robot moves.
+   the last known pose roughly every 10 s. The payload has no map timestamp, sequence number
+   or heartbeat flag. An unchanged position in a new message cannot prove the map is current.
 2. In the same shell, run `mark "run start"` before leaving the dock. Drive to each numbered
-   stop using travel only. Once stopped, wait for a **new** pose within 0.25 m of the target,
-   then run `mark "01 start" && sleep 62 && mark "01 end"`. Keep the robot still until
+   stop using travel only. Check that the reported position changes from the previous stop.
+   Once stopped, wait for a pose within 0.25 m of the target.
+   Run `mark "01 start" && sleep 62 && mark "01 end"`. Keep the robot still until
    `mark` confirms that `01 end` appears in `capture.txt`. If any marker fails, abort the
    run and stop the recorders. Use each marker only once per run.
    The extra 2 s allow for differences in marker delivery time. Only the first 60 s after
    the recorded start count toward settling and scoring.
+   During seconds 20–60, [verify the position independently](#verifying-a-stop).
    Use the corresponding number at each stop. Mark a missed target with `mark "01 missed"`.
    Return to the dock and use the same command with the final stop number.
 3. Run `mark "run end"`. Verify that the end marker reached the file. Stop both processes
@@ -118,17 +121,31 @@ mark() {
    `scripts/alpha status`. Removing the label prevents another push from redeploying the PR.
 5. Score the saved files and post the block. Keep the original files for diagnosis.
 
+### Verifying a stop
+
+For **each** stop, including the dock, save one fresh position observation made during the
+40 s scoring window. Use a robot map frame whose source timestamp advances into that window
+and whose coordinates match the captured pose. MQTT arrival times and the time Home Assistant
+was polled cannot establish when the robot measured its position.
+
+If the map lacks a reliable frame timestamp or stops updating while stationary, measure the
+robot's centre against fixed floorplan reference marks during the window. Convert that reading
+and the captured pose to the same frame and require agreement within 0.25 m. Record the stop
+number, observation time, source and measured position privately alongside `capture.txt`.
+Discard the stop if neither method verifies it or if the readings disagree.
+
 ## Scoring
 
 Reject a run if the image changed, the subscriber disconnected, the run markers are missing
 or the beacon came loose. If the robot moved 2 m and the beacon readings barely changed,
 check the mount before trusting the capture.
 
-Require stop markers at least 60 s apart and a pose at or before the start. Check that pose
-and every update through the first 60 s. Discard the stop if the position changes, misses the
-target or goes silent for more than 30 s, including at the edges. Ignore heading. Use the
-first 20 s to settle and score exactly the following 40 s. Convert the measured pose to the
-floorplan to find the true room and floor. Never substitute the requested destination.
+Require [position verification](#verifying-a-stop) and stop markers at least 60 s apart.
+Check the last pose at or before the start and every update through the first 60 s.
+Discard the stop if the initial pose is missing, the position changes, the robot misses
+the target or the pose goes silent for more than 30 s, including at the edges. Ignore heading.
+Use the first 20 s to settle and score exactly the following 40 s. Convert the measured pose
+to the floorplan to find the true room and floor. Never substitute the requested destination.
 
 Reconstruct each device's state and attributes in arrival order.
 
@@ -142,6 +159,9 @@ Reconstruct each device's state and attributes in arrival order.
 - Weight values by the time they remain current inside the window. A live fix can carry
   forward while the state stays unchanged. A bare floor can have a valid position but
   does not count as a room. Count state changes even while coordinates are unavailable.
+- A stationary tag can go the entire run without a live attributes update. Exclude tags with
+  no usable coordinate intervals from jitter only. Keep their state changes and time unplaced.
+  Report the excluded count and use `not measured` if no tags qualify for jitter.
 - Record the share of the beacon's window with usable coordinates. Report incomplete coverage
   and keep unplaced time in the right-room denominator. Never turn an absent fix into zero
   error. A valid stop with no usable coordinates has no distance error score and counts
@@ -171,13 +191,23 @@ themselves would give a misleading zero. Builds with [anchor telemetry](https://
 publish a separate, non-retained sample every 10 s. Each sample runs the configured locators
 on current readings with a fresh filter and no knowledge of the anchor position.
 
-Between the run markers, take each anchor's median `error_m` over `solved` samples, then take
-the median across anchors so each anchor has equal weight. Count each tick once, even if the
-newest reading has not changed. Report how many anchors had a solve out of the fixed list and
-the counts of solved, fallback and no-fix samples. For example, `1.2 m (4/5 anchors, 40 solved,
-6 fallback, 4 no_fix)`. Missing messages and unsolved samples contribute no error value.
-Use `not measured` if there were no solves, including on older builds. When comparing runs,
-use the same anchors with solves in both and report any loss of coverage.
+From `run start` inclusive to `run end` exclusive, take each anchor's median `error_m` over
+`solved` samples, then the median across anchors so each has equal weight. Count each tick
+once, even when the newest reading is unchanged. Missing, `fallback` and `no_fix` samples
+contribute no error value. Report `not measured` when no anchor has a solve. For builds
+without anchor telemetry, mark coverage unavailable.
+
+Report the number of anchors with a solve out of the fixed list and the total counts of
+`solved`, `fallback` and `no_fix`. Include the expected and estimated missing counts per
+anchor in list order, without IDs. Divide the run duration in seconds by 10. Round down and
+up to get the expected range per anchor, since ticks may fall near either boundary.
+Subtract each anchor's received count across all three statuses from each bound, with a
+minimum of zero. This estimates gaps in the capture. Delivery delays can also shift a sample
+across a boundary.
+
+For example, a 600 s run with one solve on the first anchor and full coverage on the second
+could read `1.2 m (2/2 anchors, 51 solved, 6 fallback, 4 no_fix, expected 60 each, missing
+[59, 0])`. Compare only anchors with solves in both runs and flag any loss of coverage.
 
 For a separate offline comparison, use Companion's capture API for each anchor. Check
 `GET /api/device/{id}/capture` first to avoid replacing an existing recording. Before the tour,
@@ -236,7 +266,7 @@ Skip a route metric if fewer than 8 of 10 stops qualify for it.
 - For median error, worst 10% and wrong floor, also require usable coordinates in both runs.
 
 Compare near-node error separately when both runs scored the dock. Use the same stationary
-tags and check coverage before comparing stability.
+tags for state metrics. Compare jitter only on tags with usable intervals in both runs.
 
 Radio conditions and arrival heading vary. These thresholds are provisional estimates until
 we have three runs of `main` on different days to measure repeatability.
