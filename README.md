@@ -62,7 +62,8 @@ unambiguous room display name. The index has its own `revision` and a
 that names the same floor revision.
 
 Companion refreshes the changed images and their index as the floor plan
-changes. Set `publish_map: false` to clear the retained index and floor
+changes. It retries incomplete publishes while the broker session is active.
+Set `publish_map: false` to clear the retained index and floor
 images. Companion uses its broker read access to `espresense/companion/map/floor/+`
 to discover stale floor topics on startup. A read-only instance leaves the
 retained maps alone. Device estimates continue on their existing topics.

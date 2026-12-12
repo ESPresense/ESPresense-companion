@@ -17,16 +17,29 @@ internal static class MqttRetainedTopics
             return Task.CompletedTask;
         }
 
+        var subscribed = false;
         try
         {
             client.ApplicationMessageReceivedAsync += handler;
-            await client.SubscribeAsync(topicFilter, cancellationToken: cancellationToken);
-            await Task.Delay(window, cancellationToken);
-            await client.UnsubscribeAsync(topicFilter, cancellationToken);
+            await client.SubscribeAsync(topicFilter, cancellationToken: cancellationToken).ConfigureAwait(false);
+            subscribed = true;
+            await Task.Delay(window, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             client.ApplicationMessageReceivedAsync -= handler;
+            if (subscribed)
+            {
+                using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                try
+                {
+                    await client.UnsubscribeAsync(topicFilter, cleanup.Token).ConfigureAwait(false);
+                }
+                catch (Exception) when (cancellationToken.IsCancellationRequested)
+                {
+                    // Preserve the original cancellation if the broker is gone or cleanup times out.
+                }
+            }
         }
 
         lock (sync) return [.. topics];

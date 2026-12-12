@@ -13,50 +13,41 @@ internal sealed class MqttFloorPlanPublisher(Func<Config?> readConfig, ILogger l
 {
     private readonly SemaphoreSlim _updates = new(1, 1);
     private readonly Dictionary<string, string?> _publishedFloors = new(StringComparer.Ordinal);
+    private IMqttClient? _sessionClient;
+    private int _session;
+    private bool _needsReconciliation;
+    private bool _retryScheduled;
     private string? _lastManifest;
     private bool _manifestPublished;
 
     internal TimeSpan RetainedReadWindow { get; init; } = TimeSpan.FromSeconds(1);
+    internal TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(1);
 
-    internal async Task PublishAsync(IMqttClient client, bool reconnect, CancellationToken cancellationToken)
+    internal async Task PublishAsync(IMqttClient client, bool reconnect, Func<bool?> canRetry, CancellationToken cancellationToken)
     {
         try
         {
             await _updates.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                var config = readConfig();
-                if (config == null || config.Mqtt?.PublishMap is not bool enabled || MqttReadOnly.IsReadOnly(config.Mqtt))
-                    return;
-
-                var (manifest, floors) = enabled ? Build(config) : (null, new Dictionary<string, string>(StringComparer.Ordinal));
-                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                deadline.CancelAfter(TimeSpan.FromSeconds(5));
-                var token = deadline.Token;
-
                 if (reconnect)
                 {
-                    // Discover maps left from an earlier process or floors removed while Companion was offline.
-                    var retained = await MqttRetainedTopics.ReadAsync(client, MqttTopics.CompanionMapFloors, RetainedReadWindow, token)
-                        .ConfigureAwait(false);
-                    foreach (var topic in retained) _publishedFloors.TryAdd(topic, null);
+                    if (ReferenceEquals(_sessionClient, client))
+                    {
+                        foreach (var topic in _publishedFloors.Keys.ToArray()) _publishedFloors[topic] = null;
+                    }
+                    else _publishedFloors.Clear();
+                    _sessionClient = client;
+                    _session++;
+                    _needsReconciliation = true;
+                    _retryScheduled = false;
+                    _manifestPublished = false;
                 }
+                if (!ReferenceEquals(_sessionClient, client)) return;
+                if (await TryPublishAsync(client, cancellationToken).ConfigureAwait(false) || _retryScheduled) return;
 
-                // The index names exact floor revisions. Publish it only after the corresponding images are retained.
-                foreach (var (topic, payload) in floors)
-                {
-                    if (!reconnect && _publishedFloors.TryGetValue(topic, out var last) && last == payload) continue;
-                    if (!await PublishRetainedAsync(client, topic, payload, token).ConfigureAwait(false)) return;
-                    _publishedFloors[topic] = payload;
-                }
-                if (reconnect || !_manifestPublished || manifest != _lastManifest)
-                {
-                    if (!await PublishRetainedAsync(client, MqttTopics.CompanionMap, manifest, token).ConfigureAwait(false)) return;
-                    _lastManifest = manifest;
-                    _manifestPublished = true;
-                }
-                foreach (var topic in _publishedFloors.Keys.Where(topic => !floors.ContainsKey(topic)).ToArray())
-                    if (await PublishRetainedAsync(client, topic, null, token).ConfigureAwait(false)) _publishedFloors.Remove(topic);
+                _retryScheduled = true;
+                _ = RetryAsync(client, _session, canRetry, cancellationToken);
             }
             finally
             {
@@ -67,9 +58,99 @@ internal sealed class MqttFloorPlanPublisher(Func<Config?> readConfig, ILogger l
         {
             // The broker connection is shutting down.
         }
+    }
+
+    private async Task RetryAsync(IMqttClient client, int session, Func<bool?> canRetry, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var delay = RetryDelay;
+            while (true)
+            {
+                await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+                await _updates.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    if (session != _session) return;
+                    var ready = canRetry();
+                    if (ready == false || (ready == true && await TryPublishAsync(client, cancellationToken).ConfigureAwait(false)))
+                    {
+                        _retryScheduled = false;
+                        return;
+                    }
+                }
+                finally
+                {
+                    _updates.Release();
+                }
+                delay = TimeSpan.FromMilliseconds(Math.Min(delay.TotalMilliseconds * 2, 30_000));
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The broker connection is shutting down.
+        }
+    }
+
+    private async Task<bool> TryPublishAsync(IMqttClient client, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var config = readConfig();
+            if (config == null || config.Mqtt?.PublishMap is not bool enabled || MqttReadOnly.IsReadOnly(config.Mqtt))
+                return true;
+
+            var (manifest, floors) = enabled ? Build(config) : (null, new Dictionary<string, string>(StringComparer.Ordinal));
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            var token = deadline.Token;
+
+            if (_needsReconciliation)
+            {
+                // Also run on the first explicit enable or disable after an unconfigured start.
+                var retained = await MqttRetainedTopics.ReadAsync(client, MqttTopics.CompanionMapFloors, RetainedReadWindow, token)
+                    .ConfigureAwait(false);
+                foreach (var topic in retained) _publishedFloors.TryAdd(topic, null);
+                _needsReconciliation = false;
+            }
+
+            foreach (var (topic, payload) in floors)
+            {
+                if (_publishedFloors.TryGetValue(topic, out var last) && last == payload) continue;
+                // Without an acknowledgment, the broker might still have accepted the publish.
+                _publishedFloors[topic] = null;
+                if (!await PublishRetainedAsync(client, topic, payload, token).ConfigureAwait(false)) return false;
+                _publishedFloors[topic] = payload;
+            }
+            // The index names exact floor revisions. Publish it only after the images are retained.
+            if (!_manifestPublished || manifest != _lastManifest)
+            {
+                _manifestPublished = false;
+                if (await PublishRetainedAsync(client, MqttTopics.CompanionMap, manifest, token).ConfigureAwait(false))
+                {
+                    _lastManifest = manifest;
+                    _manifestPublished = true;
+                }
+                else if (manifest != null) return false;
+            }
+
+            // Even if the broker refuses to clear the index, attempt to remove the images when disabled.
+            var cleared = true;
+            foreach (var topic in _publishedFloors.Keys.Where(topic => !floors.ContainsKey(topic)).ToArray())
+            {
+                if (await PublishRetainedAsync(client, topic, null, token).ConfigureAwait(false)) _publishedFloors.Remove(topic);
+                else cleared = false;
+            }
+            return _manifestPublished && cleared;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            return true;
+        }
         catch (Exception error)
         {
             logger.LogWarning(error, "Could not publish the Companion floor plan");
+            return false;
         }
     }
 

@@ -1,8 +1,10 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Xml.Linq;
 using ESPresense.Models;
 using ESPresense.Services;
 using Microsoft.Extensions.Logging.Abstractions;
+using MQTTnet;
 
 namespace ESPresense.Companion.Tests.Services;
 
@@ -22,7 +24,7 @@ public class MqttFloorPlanPublisherTests
     };
 
     private static MqttFloorPlanPublisher Publisher(Config config) =>
-        new(() => config, NullLogger.Instance) { RetainedReadWindow = TimeSpan.Zero };
+        new(() => config, NullLogger.Instance) { RetainedReadWindow = TimeSpan.Zero, RetryDelay = TimeSpan.FromMilliseconds(10) };
 
     [Test]
     public void SnapshotContainsStandaloneFloorImagesAndRevisionChangesWithGeometry()
@@ -100,11 +102,12 @@ public class MqttFloorPlanPublisherTests
         Assert.That(client.ConnectCalls, Is.EqualTo(1));
     }
 
-    [Test]
-    public async Task ClearsFloorTopicsLeftByAnEarlierInstanceWhenPublishingIsDisabled()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ClearsFloorTopicsLeftByAnEarlierInstanceWhenPublishingIsDisabled(bool disableAfterConnect)
     {
         var config = Setup();
-        config.Mqtt.PublishMap = false;
+        config.Mqtt.PublishMap = disableAfterConnect ? null : false;
         var publisher = Publisher(config);
         var client = new FakeMqttClient();
         var oldFloorTopic = MqttTopics.CompanionMapFloor("removed");
@@ -119,6 +122,16 @@ public class MqttFloorPlanPublisherTests
 
         await connection.GetClientAsync();
 
+        if (disableAfterConnect)
+        {
+            Assert.That(client.Subscribed, Does.Not.Contain(MqttTopics.CompanionMapFloors));
+            Assert.That(client.Published.Where(message => message.Payload == null), Is.Empty);
+            config.Mqtt.PublishMap = false;
+            connection.OnConfigChanged(config.Mqtt);
+            await connection.RefreshFloorPlanAsync();
+        }
+        await connection.RefreshFloorPlanAsync();
+        Assert.That(client.Subscribed.Count(topic => topic == MqttTopics.CompanionMapFloors), Is.EqualTo(1));
         Assert.That(client.Published.Where(message => message.Payload == null), Is.EqualTo(new[]
         {
             new FakeMqttClient.Publish(MqttTopics.CompanionMap, null, true),
@@ -170,6 +183,91 @@ public class MqttFloorPlanPublisherTests
             new FakeMqttClient.Publish(MqttTopics.CompanionMap, latestPayload, true)
         }));
         Assert.That(client.ConnectCalls, Is.EqualTo(1));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task RetriesInterruptedFloorPublicationWithoutRepeatingAcknowledgedFloors(bool timeout)
+    {
+        var config = Setup();
+        var attempts = new ConcurrentQueue<string>();
+        var rejected = false;
+        var ground = MqttTopics.CompanionMapFloor("ground");
+        var upstairs = MqttTopics.CompanionMapFloor("upstairs");
+        var client = new FakeMqttClient
+        {
+            PublishReason = message =>
+            {
+                if (message.Topic.StartsWith("espresense/companion/map/")) attempts.Enqueue(message.Topic);
+                if (message.Topic != upstairs || rejected) return MqttClientPublishReasonCode.Success;
+                rejected = true;
+                if (timeout) throw new OperationCanceledException("Simulate the publish deadline expiring");
+                return MqttClientPublishReasonCode.UnspecifiedError;
+            }
+        };
+        using var connection = new MqttConnection(() => Task.FromResult<(ConfigMqtt?, ConfigMqtt)>((config.Mqtt, config.Mqtt)),
+            () => client, NullLogger.Instance, Publisher(config));
+
+        await connection.GetClientAsync();
+        await WaitForPublishedAsync(client, message => message.Topic == MqttTopics.CompanionMap);
+
+        Assert.That(attempts.ToArray(), Is.EqualTo(new[] { ground, upstairs, upstairs, MqttTopics.CompanionMap }));
+        Assert.That(client.Subscribed.Count(topic => topic == MqttTopics.CompanionMapFloors), Is.EqualTo(1));
+        Assert.That(client.ConnectCalls, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task RetriesFailedIndexAndFloorClearsWithoutRepeatingCompletedClears()
+    {
+        var config = Setup();
+        var clears = new ConcurrentQueue<string>();
+        var rejected = new HashSet<string>();
+        var ground = MqttTopics.CompanionMapFloor("ground");
+        var upstairs = MqttTopics.CompanionMapFloor("upstairs");
+        var client = new FakeMqttClient
+        {
+            PublishReason = message =>
+            {
+                if (!message.Payload.IsEmpty) return MqttClientPublishReasonCode.Success;
+                clears.Enqueue(message.Topic);
+                return message.Topic != ground && rejected.Add(message.Topic)
+                    ? MqttClientPublishReasonCode.UnspecifiedError
+                    : MqttClientPublishReasonCode.Success;
+            }
+        };
+        using var connection = new MqttConnection(() => Task.FromResult<(ConfigMqtt?, ConfigMqtt)>((config.Mqtt, config.Mqtt)),
+            () => client, NullLogger.Instance, Publisher(config));
+        await connection.GetClientAsync();
+
+        config.Mqtt.PublishMap = false;
+        await connection.RefreshFloorPlanAsync();
+        await WaitForPublishedAsync(client, message => message.Topic == upstairs && message.Payload == null);
+
+        Assert.That(clears.ToArray(), Is.EqualTo(new[] { MqttTopics.CompanionMap, ground, upstairs, MqttTopics.CompanionMap, upstairs }));
+        Assert.That(client.ConnectCalls, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task CancelledDiscoveryStillUnsubscribes()
+    {
+        var client = new FakeMqttClient();
+        await client.ConnectAsync(new MqttClientOptionsBuilder().WithTcpServer("broker.test").Build());
+        using var cancel = new CancellationTokenSource();
+        client.OnSubscribed = _ =>
+        {
+            cancel.Cancel();
+            return Task.CompletedTask;
+        };
+
+        Assert.ThrowsAsync<TaskCanceledException>(() =>
+            MqttRetainedTopics.ReadAsync(client, MqttTopics.CompanionMapFloors, TimeSpan.FromSeconds(1), cancel.Token));
+        Assert.That(client.Unsubscribed, Is.EqualTo(new[] { MqttTopics.CompanionMapFloors }));
+    }
+
+    private static async Task WaitForPublishedAsync(FakeMqttClient client, Func<FakeMqttClient.Publish, bool> predicate)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        while (!client.PublishedSnapshot().Any(predicate)) await Task.Delay(5, timeout.Token);
     }
 
     [TestCase(false)]
