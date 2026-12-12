@@ -33,15 +33,19 @@ cd src/ui
 COMPANION_URL=http://companion.local:8267 DEV_ALLOWED_HOSTS=dev.local pnpm start
 ```
 
-Replace `companion.local` and `dev.local` with the hostnames of the companion and development machine. Open `http://dev.local:44490/` using the development hostname. `DEV_ALLOWED_HOSTS` is only needed when the browser is on another machine. Only the UI comes from the branch; `/api` and `/ws` go to that companion, so read-only views are safe but any button that writes (node settings, calibration reset, restart) acts on the real system. Stop the dev server when done.
+Replace `companion.local` with the companion’s hostname. For a custom preview URL such as `http://dev.local:44490/`, include the hostname (`dev.local`) in `DEV_ALLOWED_HOSTS` even when browsing on the development machine. For `http://localhost:44490/`, you can omit `DEV_ALLOWED_HOSTS`.
+
+Vite proxies `/api` and `/ws` to the running companion. Changes to node settings, calibration resets, and restarts affect the live system. Stop the dev server when done.
 
 ## Alpha: run a PR's image on a Home Assistant install
 
 For automatic deployment, install `scripts/alpha-forced-command` and `scripts/alpha-remote` side by side on the Home Assistant host. Configure Crow’s SSH key to run the forced command as described in [the script](scripts/alpha-forced-command). Update the installed copies when either script changes. Crow sends only the image tag over SSH.
 
+Configure the Crow secrets `alpha_ssh_config`, `alpha_ssh_key`, and `alpha_known_hosts` as described in [the alpha workflow](.crow/alpha.yaml). The SSH config needs a `Host alpha` entry that uses `~/.ssh/alpha` as its key.
+
 Apply the `alpha` label to a PR from this repository that includes `.crow/alpha.yaml`. GitHub requests a deployment on each push while the label remains. Crow waits for the image, then the host swaps the add-on image and restarts the add-on. Check the deployment status in the PR timeline to confirm the swap. The `Alpha / request` check only confirms the request.
 
-For a manual test, use an SSH account with access to `docker` and `ha`. The local helper sends its copy of `scripts/alpha-remote` over SSH. Replace the host and PR number below and run the commands in the same shell.
+For a manual test, install and authenticate the GitHub CLI (`gh`) and make sure `curl` and `ssh` are available locally. Run the commands from the repository root. The helper uses `gh pr view` to find the PR commit and `curl` to wait for its image. Use an SSH account with noninteractive access to `docker` and `ha` on the host. The local helper sends its copy of `scripts/alpha-remote` over SSH. Replace the host and PR number below and run the commands in the same shell.
 
 ```bash
 export ALPHA_HOST=your-ha-host
