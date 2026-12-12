@@ -79,16 +79,26 @@ sub=$!
 python3 -u "$surveyor/ha_pose_bridge.py" --ha-url "$ha_url" --entity "$camera" \
   --broker "$broker" --mqtt-topic "$pose" > bridge.log 2>&1 &
 bridge=$!
-mark() { mosquitto_pub -h "$broker" -t "$events" -m "$1"; }
+mark() {
+  mosquitto_pub -h "$broker" -t "$events" -m "$1" || return 1
+  for attempt in {1..25}; do
+    grep -Fq " 0 $events $1" capture.txt && return 0
+    sleep 1
+  done
+  echo "Missing marker: $1" >&2
+  return 1
+}
 ```
 
-1. Check `capture.txt` for state and attributes for each device, live beacon readings from at
-   least four nodes and a pose that matches the dock. The bridge polls every 5 s and repeats
+1. Check `capture.txt` for each device's state, live beacon attributes (flag 0), readings from
+   at least four nodes and a pose that matches the dock. The bridge polls every 5 s and repeats
    the last known pose roughly every 10 s. A heartbeat alone cannot prove the cloud map is
    current. Confirm the position changes when the robot moves.
 2. In the same shell, run `mark "run start"` before leaving the dock. Drive to each numbered
    stop using travel only. Once stopped, wait for a **new** pose within 0.25 m of the target,
-   then run `mark "01 start" && sleep 62 && mark "01 end"` before moving again.
+   then run `mark "01 start" && sleep 62 && mark "01 end"`. Keep the robot still until
+   `mark` confirms that `01 end` appears in `capture.txt`. If any marker fails, abort the
+   run and stop the recorders. Use each marker only once per run.
    The extra 2 s allow for differences in marker delivery time. Only the first 60 s after
    the recorded start count toward settling and scoring.
    Use the corresponding number at each stop. Mark a missed target with `mark "01 missed"`.
@@ -121,13 +131,16 @@ floorplan to find the true room and floor. Never substitute the requested destin
 
 Reconstruct each device's state and attributes in arrival order.
 
-- Retained messages (flag 1) initialize the series. Never count them as changes. Weight each
-  value by the time it was current inside the scoring window. An unchanged value may span
-  the whole window. Silence alone tells us nothing about loss of placement.
-- A valid attributes object omits zero coordinates. Read each missing `x`, `y` or `z` as zero.
-  A missing message is different. At `not_home` invalidate the previous coordinates even
-  if the broker still retains them. Resume position scoring only after a placed state and
-  fresh attributes. A bare floor can have a valid position but does not count as a room.
+- Use the first state (including a retained value, flag 1) as the starting value. Count only
+  subsequent changes. Ignore retained attributes for scoring. They can predate a `not_home`
+  transition if the next attributes publish failed before the capture began.
+- Start with no usable coordinates. Clear them whenever the state value changes, including
+  transitions to `not_home`. A room or floor state must be followed by a valid live attributes
+  message (flag 0) before coordinates become usable. Never backfill the preceding interval.
+  In a valid attributes object, read each omitted `x`, `y` or `z` as zero.
+- Weight values by the time they remain current inside the window. A live fix can carry
+  forward while the state stays unchanged. A bare floor can have a valid position but
+  does not count as a room. Count state changes even while coordinates are unavailable.
 - Record the share of the beacon's window with usable coordinates. Report incomplete coverage
   and keep unplaced time in the right-room denominator. Never turn an absent fix into zero
   error. A valid stop with no usable coordinates has no distance error score and counts
@@ -141,12 +154,12 @@ Reconstruct each device's state and attributes in arrival order.
 | Position coverage | Seconds with usable beacon coordinates across valid dwells divided by their total scored seconds |
 | Median error | Median over scored stops of each stop's time-weighted median horizontal error |
 | Worst 10% | Time-weighted 90th percentile of horizontal error pooled across scored stops |
-| Right room | Out of all valid stops, count those with usable coordinates where the true room was published for more than 20 of 40 seconds. A stop with no fix counts as a miss |
+| Right room | For each valid stop, total the time with both the correct room and usable coordinates. Count a hit only above 20 of 40 seconds. Divide hits by all valid stops, including those with no fix |
 | Wrong floor | Share of usable beacon time with `z` in the bounds of a different floor |
 | Near-node error | Median horizontal error for the dock stop, if scored |
 | Room changes per device-hour | For stationary tags, count every state value change, including transitions to and from a floor or `not_home`. Divide by total tag-hours between run markers |
 | Time not placed | Share of those tag-hours with `not_home` or a bare floor name |
-| Stationary jitter | For each stationary tag, take the time-weighted median 3D distance from its coordinate-wise median position during the run. Report the median across tags |
+| Stationary jitter | For each tag with usable fixes, take the time-weighted median 3D distance from its coordinate-wise median position over those intervals. Report the median across tags and how many lacked fixes |
 | Anchor error | See [anchor diagnostics](#anchor-diagnostics). Use `not measured` without an independent estimate |
 | Solve errors | Count locator error entries in the log between run markers, including `Error in MultiScenarioLocator`, `Error finding location` and `Locator error`. Report `not measured` if logs are incomplete |
 
