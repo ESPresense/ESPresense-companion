@@ -7,7 +7,7 @@ import tailwindcss from '@tailwindcss/vite';
 import devtoolsJson from 'vite-plugin-devtools-json';
 
 // Where the dev server sends /api and /ws. Point it at a running companion (e.g. a Home Assistant
-// add-on) to try a UI branch against real data; see "Companion preview" in CLAUDE.md.
+// add-on) to try a UI branch against real data; see "Companion preview" in BUILDING.md.
 const companion = process.env.COMPANION_URL ?? 'http://localhost:5279';
 
 export default defineConfig({
