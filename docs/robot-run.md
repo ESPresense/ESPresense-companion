@@ -16,15 +16,14 @@ Use **one MQTT subscriber** so all messages and stop markers share an arrival cl
 | Topic | Payload | Purpose |
 | --- | --- | --- |
 | `espresense/companion/{id}` | Room name, bare floor name or `not_home` | Right room, room changes, time unplaced |
-| `espresense/companion/{id}/attributes` | JSON with `x`, `y`, `z`, `confidence`, `best_scenario`, `last_seen` | Position error, wrong floor, jitter |
-| `espresense/companion/{id}/anchor_error` | Independent fit status and 3D error in metres, when supported | Anchor accuracy |
+| `espresense/companion/{id}/attributes` | JSON with `x`, `y`, `z`, `confidence`, `best_scenario`, `last_seen` and optional `error` | Position error, wrong floor, jitter, anchor accuracy |
 | `{run}/MapData/map-data` | Surveyor JSON with `robot.position.x` and `robot.position.y` | Robot position |
 | `{run}/events` | Stop number and event | Dwell boundaries |
 | `espresense/devices/{id}/+` | Raw node readings | Diagnostics only |
 
 Use `GET /api/device/{id}/explain` only to investigate a surprising result. Polling can miss
-room changes between samples. Solve errors come from the Companion log. Leave anchor error
-unmeasured unless there is a separate measurement of the solver's output.
+room changes between samples. Solve errors come from the Companion log. Use only the published
+`error` attribute for [anchor accuracy](#anchor-diagnostics).
 
 ## Before the run
 
@@ -74,7 +73,7 @@ topics=(-t "$pose" -t "$events")
 while read -r id || [[ -n "$id" ]]; do
   [[ -n "$id" ]] || continue
   topics+=(-t "espresense/companion/$id" -t "espresense/companion/$id/attributes"
-           -t "espresense/companion/$id/anchor_error" -t "espresense/devices/$id/+")
+           -t "espresense/devices/$id/+")
 done < ids
 mosquitto_sub -h "$broker" -F '%U %r %t %p' "${topics[@]}" > capture.txt &
 sub=$!
@@ -181,33 +180,36 @@ Reconstruct each device's state and attributes in arrival order.
 | Room changes per device-hour | For stationary tags, count every state value change, including transitions to and from a floor or `not_home`. Divide by total tag-hours between run markers |
 | Time not placed | Share of those tag-hours with `not_home` or a bare floor name |
 | Stationary jitter | For each tag with usable fixes, take the time-weighted median 3D distance from its coordinate-wise median position over those intervals. Report the median across tags and how many lacked fixes |
-| Anchor error | Median of the per-anchor medians of `error_m` on solved samples. Include [coverage](#anchor-diagnostics) or report `not measured` |
+| Anchor error | Median of the per-anchor time-weighted medians of `error`. Include [coverage](#anchor-diagnostics) or report `not measured` |
 | Solve errors | Count locator error entries in the log between run markers, including `Error in MultiScenarioLocator`, `Error finding location` and `Locator error`. Report `not measured` if logs are incomplete |
 
 ### Anchor diagnostics
 
-The normal attributes of an anchor contain its configured coordinates. Scoring those against
-themselves would give a misleading zero. Builds with [anchor telemetry](https://github.com/ESPresense/ESPresense-companion/pull/1945)
-publish a separate, non-retained sample every 10 s. Each sample runs the configured locators
-on current readings with a fresh filter and no knowledge of the anchor position.
+An anchor's published coordinates are pinned to its configured position. Comparing the two
+would always give zero. On [builds that support anchor error](https://github.com/ESPresense/ESPresense-companion/pull/1945),
+`error` in the same attributes message gives the 3D distance in metres from the filtered
+position to the anchor. The locators run normally. To keep a reference tag out of calibration,
+turn off **Use for calibration** before starting the series.
 
-From `run start` inclusive to `run end` exclusive, take each anchor's median `error_m` over
-`solved` samples, then the median across anchors so each has equal weight. Count each tick
-once, even when the newest reading is unchanged. Missing, `fallback` and `no_fix` samples
-contribute no error value. Report `not measured` when no anchor has a solve. For builds
-without anchor telemetry, mark coverage unavailable.
+For each anchor, start without an error value. Read the capture in order, including preflight.
+Ignore retained attributes. A live attributes message with `best_scenario` equal to `Anchored`
+and a finite, nonnegative `error` sets the current value. Zero is valid. Any other live
+attributes message or a change of state clears it until the next valid update. An absent
+field can mean a fallback or no fix. The payload cannot distinguish those cases.
 
-Report the number of anchors with a solve out of the fixed list and the total counts of
-`solved`, `fallback` and `no_fix`. Include the expected and estimated missing counts per
-anchor in list order, without IDs. Divide the run duration in seconds by 10. Round down and
-up to get the expected range per anchor, since ticks may fall near either boundary.
-Subtract each anchor's received count across all three statuses from each bound, with a
-minimum of zero. This estimates gaps in the capture. Delivery delays can also shift a sample
-across a boundary.
+Between `run start` (inclusive) and `run end` (exclusive), weight each value by how long
+it was current. Updates are change-driven, so counting messages would overweight bursts
+of movement. Take the time-weighted median for each anchor with coverage,
+then the median across those anchors. If none qualify, report `not measured`.
 
-For example, a 600 s run with one solve on the first anchor and full coverage on the second
-could read `1.2 m (2/2 anchors, 51 solved, 6 fallback, 4 no_fix, expected 60 each, missing
-[59, 0])`. Compare only anchors with solves in both runs and flag any loss of coverage.
+Report the number of anchors with coverage out of the fixed list and the percentage of the
+run covered for each, in list order without IDs. Include the number of live error updates
+during the run. A steady value can cover the whole run without a new message. There is no
+fixed reporting interval from which to infer packet loss. For example, if a 600 s run has
+a first valid error at 300 s on one anchor and none on the other, the row could read
+`1.2 m (1/2 anchors, coverage [50%, 0%], 1 update)`. Compare only anchors with coverage in
+both runs and flag any loss of coverage. On builds without the field, report `not measured`
+and mark coverage unavailable.
 
 For a separate offline comparison, use Companion's capture API for each anchor. Check
 `GET /api/device/{id}/capture` first to avoid replacing an existing recording. Before the tour,
