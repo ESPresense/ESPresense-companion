@@ -288,6 +288,10 @@ namespace ESPresense.Models
         /// </summary>
         [YamlMember(Alias = "read_only")]
         public bool ReadOnly { get; set; }
+
+        [YamlMember(Alias = "publish_map", DefaultValuesHandling = DefaultValuesHandling.OmitNull)]
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public bool? PublishMap { get; set; }
     }
 
     public partial class ConfigDevice

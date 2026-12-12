@@ -10,6 +10,7 @@ internal static class MqttTopics
 
     /// <summary>Retained companion availability ("online"/"offline"); also the last-will topic.</summary>
     public const string CompanionStatus = "espresense/companion/status";
+    public const string CompanionMap = "espresense/companion/map/config";
     public const string Online = "online";
     public const string Offline = "offline";
 

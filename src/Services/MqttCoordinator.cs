@@ -61,8 +61,13 @@ public class MqttCoordinator : IMqttCoordinator, IMqttEventSink, IDisposable
         var connection = new MqttConnection(
             () => GetEffectiveConfig(cfg, supervisorConfigLoader),
             () => new MqttClientFactory(mqttNetLogger).CreateMqttClient(),
-            _logger);
-        cfg.ConfigChanged += (_, c) => connection.OnConfigChanged(c.Mqtt);
+            _logger,
+            new MqttFloorPlanPublisher(() => cfg.Config, _logger));
+        cfg.ConfigChanged += (_, c) =>
+        {
+            connection.OnConfigChanged(c.Mqtt);
+            _ = connection.RefreshFloorPlanAsync();
+        };
 
         _connection = connection;
         _connection.MessageReceived += OnMqttMessageReceived;

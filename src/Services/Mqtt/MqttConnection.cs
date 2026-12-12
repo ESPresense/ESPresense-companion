@@ -49,6 +49,7 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
     private readonly ConfigSource _getConfig;
     private readonly Func<IMqttClient> _createClient;
     private readonly ILogger _logger;
+    private readonly MqttFloorPlanPublisher? _floorPlan;
     private readonly SemaphoreSlim _initLock = new(1, 1);
     private readonly SemaphoreSlim _connectionLock = new(1, 1);
     private readonly object _reconnectSync = new();
@@ -83,11 +84,13 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
     private int _configChangesSignalled;
     private int _configChangesApplied;
 
-    public MqttConnection(ConfigSource getConfig, Func<IMqttClient> createClient, ILogger? logger)
+    public MqttConnection(ConfigSource getConfig, Func<IMqttClient> createClient, ILogger? logger,
+        MqttFloorPlanPublisher? floorPlan = null)
     {
         _getConfig = getConfig;
         _createClient = createClient;
         _logger = logger ?? NullLogger.Instance;
+        _floorPlan = floorPlan;
     }
 
     /// <summary>Back-off between reconnect attempts of the background loop.</summary>
@@ -131,6 +134,14 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
 
         _logger.LogInformation("MQTT configuration changed");
         Interlocked.Increment(ref _configChangesSignalled);
+    }
+
+    internal Task RefreshFloorPlanAsync()
+    {
+        var client = _mqttClient;
+        return client?.IsConnected == true && !ReconnectRequired && _floorPlan != null
+            ? _floorPlan.PublishAsync(client, reconnect: false, _shutdownCts.Token)
+            : Task.CompletedTask;
     }
 
     private static bool HasChanged(ConfigMqtt? last, ConfigMqtt? config)
@@ -267,6 +278,9 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
                 _logger.LogError(ex, "MQTT post-connect setup failed (status publish / subscriptions); dropping the connection so it is retried");
                 throw;
             }
+
+            if (readOnlyReason == MqttReadOnly.Reason.None && _floorPlan != null)
+                await _floorPlan.PublishAsync(mqttClient, reconnect: true, _shutdownCts.Token).ConfigureAwait(false);
 
             _connectionTcs.TrySetResult();
         };
