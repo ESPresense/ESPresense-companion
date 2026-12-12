@@ -118,14 +118,13 @@ public class ScenarioListCharacterizationTests
     }
 
     [Test]
-    public async Task AnchoredDevice_GetsOnlyTheAnchorScenario()
+    public async Task AnchoredDevice_GetsTheSameConfiguredLocators()
     {
         await using var fx = await YamlStateFixture.LoadAsync(Yaml(0b111111));
         var device = new Device("dev:1", null, TimeSpan.FromSeconds(30));
         device.SetAnchor(new DeviceAnchor(new Point3D(1, 2, 0), null, null));
 
-        var scenarios = fx.State.GetScenarios(device).ToList();
-        Assert.That(scenarios.Select(Describe), Is.EqualTo(new[] { "Anchored:AnchorLocator" }));
-        Assert.That(scenarios[0].Confidence, Is.EqualTo(100));
+        var floorNames = fx.State.Floors.Values.Select(f => f.Name!).ToList();
+        Assert.That(fx.State.GetScenarios(device).Select(Describe), Is.EqualTo(Expected(0b111111, floorNames)));
     }
 }

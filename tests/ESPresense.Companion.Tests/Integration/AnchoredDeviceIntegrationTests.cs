@@ -33,8 +33,7 @@ public class AnchoredDeviceIntegrationTests
 
         // These tests build floors/nodes from Config; the constructor no longer loads, so load explicitly.
         await _configLoader.LoadAsync();
-        // The example config has floors and enabled locators; GetScenarios would then yield those before
-        // the floors/rooms each test builds, so start from a blank slate.
+        // Resolve anchors against only the floors and rooms each test builds.
         _state.Floors.Clear();
         _configLoader.Config!.Floors = Array.Empty<ConfigFloor>();
         _configLoader.Config!.Locators = null;
@@ -134,17 +133,11 @@ public class AnchoredDeviceIntegrationTests
         _deviceSettingsStore.ApplyToDevice(device1.Id, settings1);
         _deviceSettingsStore.ApplyToDevice(device2.Id, settings2);
 
-        var scenarios1 = _state.GetScenarios(device1).ToList();
-        var scenarios2 = _state.GetScenarios(device2).ToList();
-
-        scenarios1[0].Locate();
-        scenarios2[0].Locate();
-
         // Assert
         Assert.That(device1.IsAnchored, Is.True);
         Assert.That(device2.IsAnchored, Is.True);
-        Assert.That(scenarios1[0].Floor, Is.EqualTo(floor1));
-        Assert.That(scenarios2[0].Floor, Is.EqualTo(floor2));
+        Assert.That(device1.Floor, Is.EqualTo(floor1));
+        Assert.That(device2.Floor, Is.EqualTo(floor2));
     }
 
     [Test]
@@ -187,12 +180,10 @@ public class AnchoredDeviceIntegrationTests
 
         // Act
         _deviceSettingsStore.ApplyToDevice(device.Id, settings);
-        var scenarios = _state.GetScenarios(device).ToList();
-        scenarios[0].Locate();
 
         // Assert
         Assert.That(device.IsAnchored, Is.True);
-        Assert.That(scenarios[0].Room, Is.EqualTo(room1));
+        Assert.That(device.Room, Is.EqualTo(room1));
     }
 
     [Test]
@@ -359,7 +350,7 @@ public class AnchoredDeviceIntegrationTests
     }
 
     [Test]
-    public void AnchorLocator_WithFloors_AssignsCorrectFloorAndRoom()
+    public void ApplyAnchor_WithFloors_AssignsCorrectFloorAndRoom()
     {
         // Arrange
         var floor = CreateTestFloor("floor1", "Test Floor",
@@ -388,12 +379,10 @@ public class AnchoredDeviceIntegrationTests
 
         // Act
         _deviceSettingsStore.ApplyToDevice(device.Id, settings);
-        var scenarios = _state.GetScenarios(device).ToList();
-        scenarios[0].Locate();
 
         // Assert
         Assert.That(device.IsAnchored, Is.True);
-        Assert.That(scenarios[0].Floor, Is.EqualTo(floor), "Floor should be assigned correctly");
-        Assert.That(scenarios[0].Room, Is.EqualTo(room), "Room should be assigned correctly");
+        Assert.That(device.Floor, Is.EqualTo(floor), "Floor should be assigned correctly");
+        Assert.That(device.Room, Is.EqualTo(room), "Room should be assigned correctly");
     }
 }

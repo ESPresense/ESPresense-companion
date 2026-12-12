@@ -5,7 +5,8 @@ namespace ESPresense.Services;
 /// <summary>What one fusion pass chose for a device.</summary>
 /// <param name="Best">The scenario to report, or null when no scenario is current.</param>
 /// <param name="Moved">How many scenarios' locators reported a new position this pass.</param>
-public sealed record FusionResult(Scenario? Best, int Moved);
+/// <param name="Solved">Whether the position fed to the device filter came from a fit. The winning room scenario can differ.</param>
+public sealed record FusionResult(Scenario? Best, int Moved, bool Solved);
 
 /// <summary>
 /// Combines a device's scenarios into one answer. No MQTT, history or events: everything it
@@ -76,6 +77,6 @@ public static class ScenarioFusion
             .FirstOrDefault();
 
         device.BestScenario = best;
-        return new FusionResult(best, moved);
+        return new FusionResult(best, moved, kalmanSource is { Confidence: > 0, Trace.Outcome: LocatorOutcome.Solved });
     }
 }

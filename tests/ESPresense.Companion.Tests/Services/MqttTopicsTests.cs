@@ -36,7 +36,6 @@ public class MqttTopicsTests
             Assert.That(MqttTopics.DeviceMessage("dev-1", "node-1"), Is.EqualTo("espresense/devices/dev-1/node-1"));
             Assert.That(MqttTopics.DeviceSettings("dev-1"), Is.EqualTo("espresense/settings/dev-1/config"));
             Assert.That(MqttTopics.DeviceAttributes("dev-1"), Is.EqualTo("espresense/companion/dev-1/attributes"));
-            Assert.That(MqttTopics.AnchorError("dev-1"), Is.EqualTo("espresense/companion/dev-1/anchor_error"));
             Assert.That(MqttTopics.CompanionDeviceState("dev-1"), Is.EqualTo("espresense/companion/dev-1"));
             Assert.That(MqttTopics.CompanionLease("optimizer"), Is.EqualTo("espresense/companion/lease/optimizer"));
             Assert.That(MqttTopics.DeviceTrackerDiscoveryFilter("homeassistant"), Is.EqualTo("homeassistant/device_tracker/+/config"));
