@@ -5,8 +5,11 @@ namespace ESPresense.Models
     public class DeviceMessage
     {
 
+        private double? _distance;
+        internal bool HasUsableDistance => _distance is double value && double.IsFinite(value) && value >= 0;
+
         [JsonPropertyName("distance")]
-        public double Distance { get; set; }
+        public double Distance { get => _distance ?? 0; set => _distance = value; }
 
         [JsonPropertyName("var")]
         public double? DistVar { get; set; }

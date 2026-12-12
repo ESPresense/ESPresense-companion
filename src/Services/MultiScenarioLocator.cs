@@ -36,9 +36,23 @@ public class MultiScenarioLocator(DeviceTracker dl,
             var reported = publisher.Reported(device);
             locationChanged = reported.Location != anchor.Location || reported.BestScenario != DeviceReport.AnchoredScenario;
         }
+        else if (device.BatchReadings is { Length: 0 })
+        {
+            if (device.BestScenario is { Current: true }) return;
+            device.LastCalculated = now;
+            device.BestScenario = null;
+            locationChanged = false;
+        }
         else
         {
             var fusion = ScenarioFusion.Update(device, config?.Filtering ?? new ConfigFiltering(), now);
+            if (device.BatchReadings != null && fusion.Best == null)
+            {
+                if (device.BestScenario is { Current: true }) return;
+                // An initial failed solve has no room to expire. Retry a failed away publish.
+                if (device.BestScenario == null && publisher.Reported(device)?.State is null or DeviceReport.NotHome) return;
+                device.BestScenario = null;
+            }
             best = fusion.Best;
             // A locator reporting a new position; the Kalman output drifts every pass, so it isn't compared.
             locationChanged = fusion.Moved > 0;
@@ -83,10 +97,8 @@ public class MultiScenarioLocator(DeviceTracker dl,
                 {
                     logger.LogInformation("Acquired lease '{LeaseName}'", LocatingLeaseName);
 
-                    await foreach (var device in dl.GetConsumingEnumerable(stoppingToken))
+                    await foreach (var device in dl.GetConsumingEnumerable(stoppingToken, lease.HasLease))
                     {
-                        if (!lease.HasLease()) break;
-
                         await ProcessDevice(device, stoppingToken);
                     }
                 }

@@ -31,6 +31,7 @@ public class FilteringTests
     {
         string yaml = @"
         filtering:
+          min_receivers: 3
           process_noise: 0.05
           measurement_noise: 0.2
           max_velocity: 1.5
@@ -44,6 +45,7 @@ public class FilteringTests
         Assert.NotNull(config);
         Assert.NotNull(config.Filtering);
 
+        Assert.That(config.Filtering.MinReceivers, Is.EqualTo(3));
         Assert.That(config.Filtering.ProcessNoise, Is.EqualTo(0.05));
         Assert.That(config.Filtering.MeasurementNoise, Is.EqualTo(0.2));
         Assert.That(config.Filtering.MaxVelocity, Is.EqualTo(1.5));

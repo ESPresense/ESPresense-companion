@@ -47,6 +47,9 @@ public class Device
     [STJ.JsonConverter(typeof(DeviceToNodeConverter))]
     public ConcurrentDictionary<string, DeviceToNode> Nodes { get; } = new(comparer: StringComparer.OrdinalIgnoreCase);
 
+    // Owned by the single location consumer for the duration of one pass.
+    internal DeviceToNode[]? BatchReadings { get; set; }
+
     private long _readingVersion;
 
     /// <summary>Bumped after every reading lands, so a solve can tell its snapshot has been superseded.</summary>
@@ -55,7 +58,7 @@ public class Device
     internal void ReadingArrived() => Interlocked.Increment(ref _readingVersion);
 
     /// <summary>The current readings, copied so a locator works on one fixed set; see <see cref="DeviceToNode.Snapshot"/>.</summary>
-    public DeviceToNode[] CurrentReadings() => Nodes.Values.Select(n => n.Snapshot()).Where(n => n.Current).ToArray();
+    public DeviceToNode[] CurrentReadings() => BatchReadings ?? Nodes.Values.Select(n => n.Snapshot()).Where(n => n.Current).ToArray();
 
     [STJ.JsonConverter(typeof(RoomConverter))]
     public Room? Room => Anchor?.Room ?? BestScenario?.Room;
@@ -73,7 +76,9 @@ public class Device
     {
         get
         {
-            var lastSeen =  BestScenario?.LastHit ?? Nodes.Values.Max(a => a.LastHit);
+            var lastSeen = Nodes.Values.Max(a => a.LastHit);
+            if (BestScenario?.LastHit is {} fix && (lastSeen == null || fix > lastSeen))
+                lastSeen = fix;
             if (_lastSeen == null || lastSeen > _lastSeen) _lastSeen = lastSeen;
             return _lastSeen;
         }

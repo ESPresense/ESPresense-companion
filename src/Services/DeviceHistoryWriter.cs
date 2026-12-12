@@ -14,7 +14,8 @@ public class DeviceHistoryWriter(DeviceHistoryStore store, State state) : IDevic
     {
         if (!(state.Config?.History?.Enabled ?? false)) return;
 
-        foreach (var ds in device.Scenarios.Where(ds => ds.Confidence != 0))
+        foreach (var ds in device.Scenarios.Where(ds => ds.Confidence != 0 &&
+                     (device.BatchReadings == null || ds.Trace?.Outcome is LocatorOutcome.Solved or LocatorOutcome.Fallback)))
         {
             ct.ThrowIfCancellationRequested();
             await store.Add(new DeviceHistory

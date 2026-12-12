@@ -185,5 +185,13 @@ public class DeviceHistoryWriterTests
         var rows = (await store.List(device.Id))!.OrderBy(r => r.Scenario).ToList();
         Assert.That(rows.Select(r => (r.Scenario, r.Best)), Is.EqualTo(new[] { ("a", true), ("c", false) }));
         Assert.That((rows[0].X, rows[0].Y, rows[0].Z, rows[0].Confidence, rows[0].Fixes), Is.EqualTo((1.0, 2.0, 3.0, 50, 3)));
+
+        device.BatchReadings = [new DeviceToNode(device, new Node("receiver", NodeSourceType.Config))];
+        a.Trace = new LocatorTrace(LocatorOutcome.Fallback, null, []);
+        c.Trace = LocatorTrace.NoFix(null, []);
+        await writer.RecordAsync(device, a);
+        var updated = (await store.List(device.Id))!;
+        Assert.That(updated.Count(r => r.Scenario == "a"), Is.EqualTo(2));
+        Assert.That(updated.Count(r => r.Scenario == "c"), Is.EqualTo(1));
     }
 }
