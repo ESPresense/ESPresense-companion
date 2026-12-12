@@ -17,6 +17,7 @@ Use **one MQTT subscriber** so all messages and stop markers share an arrival cl
 | --- | --- | --- |
 | `espresense/companion/{id}` | Room name, bare floor name or `not_home` | Right room, room changes, time unplaced |
 | `espresense/companion/{id}/attributes` | JSON with `x`, `y`, `z`, `confidence`, `best_scenario`, `last_seen` | Position error, wrong floor, jitter |
+| `espresense/companion/{id}/anchor_error` | Independent fit status and 3D error in metres, when supported | Anchor accuracy |
 | `{run}/MapData/map-data` | Surveyor JSON with `robot.position.x` and `robot.position.y` | Robot position |
 | `{run}/events` | Stop number and event | Dwell boundaries |
 | `espresense/devices/{id}/+` | Raw node readings | Diagnostics only |
@@ -72,7 +73,7 @@ topics=(-t "$pose" -t "$events")
 while read -r id || [[ -n "$id" ]]; do
   [[ -n "$id" ]] || continue
   topics+=(-t "espresense/companion/$id" -t "espresense/companion/$id/attributes"
-           -t "espresense/devices/$id/+")
+           -t "espresense/companion/$id/anchor_error" -t "espresense/devices/$id/+")
 done < ids
 mosquitto_sub -h "$broker" -F '%U %r %t %p' "${topics[@]}" > capture.txt &
 sub=$!
@@ -160,17 +161,25 @@ Reconstruct each device's state and attributes in arrival order.
 | Room changes per device-hour | For stationary tags, count every state value change, including transitions to and from a floor or `not_home`. Divide by total tag-hours between run markers |
 | Time not placed | Share of those tag-hours with `not_home` or a bare floor name |
 | Stationary jitter | For each tag with usable fixes, take the time-weighted median 3D distance from its coordinate-wise median position over those intervals. Report the median across tags and how many lacked fixes |
-| Anchor error | See [anchor diagnostics](#anchor-diagnostics). Use `not measured` without an independent estimate |
+| Anchor error | Median of the per-anchor medians of `error_m` on solved samples. Include [coverage](#anchor-diagnostics) or report `not measured` |
 | Solve errors | Count locator error entries in the log between run markers, including `Error in MultiScenarioLocator`, `Error finding location` and `Locator error`. Report `not measured` if logs are incomplete |
 
 ### Anchor diagnostics
 
-Companion skips normal scenario fusion for anchored devices and publishes the configured
-coordinates. Scoring those against themselves would give a misleading zero. A future separate
-MQTT topic could report the error of an independent solve without changing Home Assistant's
-attributes. Until then, keep offline diagnostics separate from the published metrics.
+The normal attributes of an anchor contain its configured coordinates. Scoring those against
+themselves would give a misleading zero. Builds with [anchor telemetry](https://github.com/ESPresense/ESPresense-companion/pull/1945)
+publish a separate, non-retained sample every 10 s. Each sample runs the configured locators
+on current readings with a fresh filter and no knowledge of the anchor position.
 
-For an optional raw locator comparison, use Companion's capture API for each anchor. Check
+Between the run markers, take each anchor's median `error_m` over `solved` samples, then take
+the median across anchors so each anchor has equal weight. Count each tick once, even if the
+newest reading has not changed. Report how many anchors had a solve out of the fixed list and
+the counts of solved, fallback and no-fix samples. For example, `1.2 m (4/5 anchors, 40 solved,
+6 fallback, 4 no_fix)`. Missing messages and unsolved samples contribute no error value.
+Use `not measured` if there were no solves, including on older builds. When comparing runs,
+use the same anchors with solves in both and report any loss of coverage.
+
+For a separate offline comparison, use Companion's capture API for each anchor. Check
 `GET /api/device/{id}/capture` first to avoid replacing an existing recording. Before the tour,
 `POST` to `/api/device/{id}/capture/start`, then `POST` the known position in metres as JSON
 (`x`, `y`, `z`, `floor`) to `/api/device/{id}/capture/position`. After the tour and **before
