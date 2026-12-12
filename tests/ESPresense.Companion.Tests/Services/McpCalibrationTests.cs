@@ -25,7 +25,7 @@ public class McpCalibrationTests
 
         // Same settings as REST, so the whole payload is byte-identical, not just the matrix.
         Assert.That(mcp, Is.EqualTo(rest));
-        Assert.That(mcp, Is.EqualTo(CalibrationWireFormatTests.ExpectedRestJson));
+        Assert.That(CalibrationWireFormatTests.WithoutNodeSummary(mcp), Is.EqualTo(CalibrationWireFormatTests.ExpectedRestJson));
     }
 
     [Test]

@@ -411,10 +411,12 @@ internal class OptimizationRunner : BackgroundService
         foreach (var (id, result) in chosenResults.Nodes)
         {
             if (!canApply()) return false;
-            _logger.LogInformation("Applied {NodeId,-20}: Absorption={Absorption:0.00}, RxOffset={RxOffset:00}, TxRef={TxRef:00}, Error={Error}",
-                id, result.Absorption, result.RxOffsetRssi, result.TxRefRssi, result.Error);
+            _logger.LogInformation("Applied {NodeId,-20}: Absorption={Absorption:0.00}, RxOffset={RxOffset:00}, TxRef={TxRef:00}, Azimuth={Azimuth}, Elevation={Elevation}, Error={Error}",
+                id, result.Absorption, result.RxOffsetRssi, result.TxRefRssi, result.Azimuth, result.Elevation, result.Error);
 
             var nodeSettings = _nsd.Get(id);
+            if (result.Azimuth != null) nodeSettings.Calibration.Azimuth = result.Azimuth;
+            if (result.Elevation != null) nodeSettings.Calibration.Elevation = result.Elevation;
             if (result.Absorption != null) nodeSettings.Calibration.Absorption = result.Absorption;
             if (result.RxOffsetRssi != null) nodeSettings.Calibration.RxOffsetRssi = (int?)Math.Round(result.RxOffsetRssi.Value);
             if (result.TxRefRssi != null) nodeSettings.Calibration.TxRefRssi = (int?)Math.Round(result.TxRefRssi.Value);

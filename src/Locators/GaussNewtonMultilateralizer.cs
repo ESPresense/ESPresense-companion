@@ -15,7 +15,7 @@ public class GaussNewtonMultilateralizer : BaseMultilateralizer
     {
     }
 
-    public override bool Locate(Scenario scenario)
+    protected override bool LocateCore(Scenario scenario)
     {
         double Error(Point3D pos1, Point3D pos2, double dist) => pos1.DistanceTo(pos2) - dist;
 

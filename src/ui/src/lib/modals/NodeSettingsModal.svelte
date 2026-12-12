@@ -41,7 +41,8 @@
 			// null is the default, every floor; an empty list is a node on none of them
 			floors: localConfig.floors ?? null,
 			stationary: localConfig.stationary,
-			calibrate: localConfig.calibrate
+			calibrate: localConfig.calibrate,
+			...(localConfig.antenna ? { antenna: localConfig.antenna } : {})
 		};
 	}
 

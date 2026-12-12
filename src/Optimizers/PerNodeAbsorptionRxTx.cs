@@ -1,4 +1,5 @@
 using ESPresense.Models;
+using ESPresense.Utils;
 using MathNet.Numerics.LinearAlgebra;
 using MathNet.Numerics.Optimization;
 using ESPresense.Extensions;
@@ -7,7 +8,8 @@ namespace ESPresense.Optimizers;
 
 /// <summary>
 /// Joint fit of rxOffset + absorption per receiver and txRef per transmitter, by least squares on the
-/// RSSI residual <c>measured(rxOffset) - (txRef - 10*absorption*log10(d))</c>.
+/// RSSI residual <c>measured(rxOffset) - (txRef + receiverGain - 10*absorption*log10(d))</c>.
+/// Directional receivers additionally fit azimuth/elevation, saved at 15-degree precision.
 ///
 /// Two things keep it honest on real radio:
 ///
@@ -83,7 +85,10 @@ public class PerNodeAbsorptionRxTx : IOptimizer
         // Layout: [rxOffset, absorption] per receiver, then txRef per transmitter.
         var rxIndex = rxIds.Select((id, i) => (id, i)).ToDictionary(t => t.id, t => 2 * t.i);
         var txIndex = txIds.Select((id, i) => (id, i)).ToDictionary(t => t.id, t => 2 * rxIds.Count + t.i);
-        int totalParams = 2 * rxIds.Count + txIds.Count;
+        int baseParams = 2 * rxIds.Count + txIds.Count;
+        var profiles = measures.Select(t => t.m.Rx).GroupBy(n => n.Id).ToDictionary(g => g.Key, g => g.First().Antenna);
+        var angleIndex = rxIds.Where(id => profiles[id] != null).Select((id, i) => (id, i)).ToDictionary(t => t.id, t => baseParams + 2 * t.i);
+        int totalParams = baseParams + 2 * angleIndex.Count;
 
         var midAbsorption = (optimization.AbsorptionMin + optimization.AbsorptionMax) / 2.0;
 
@@ -118,7 +123,9 @@ public class PerNodeAbsorptionRxTx : IOptimizer
             double rxOffset = x[rxIndex[m.Rx.Id]];
             double absorption = x[rxIndex[m.Rx.Id] + 1];
             double txRef = m.HeldTxRef ?? x[txIndex[m.Tx.Id]];
-            return m.GetAdjustedRssi(rxOffset) - (txRef - 10 * absorption * logD);
+            double gain = angleIndex.TryGetValue(m.Rx.Id, out var a)
+                ? AntennaGain.Db(profiles[m.Rx.Id], x[a], x[a + 1], m.Rx.Location, m.Tx.Location) : 0;
+            return m.GetAdjustedRssi(rxOffset) - (txRef + gain - 10 * absorption * logD);
         }
 
         static double Huber(double e) => Math.Abs(e) <= HuberDb ? 0.5 * e * e : HuberDb * (Math.Abs(e) - 0.5 * HuberDb);
@@ -159,6 +166,13 @@ public class PerNodeAbsorptionRxTx : IOptimizer
             var centre = TxPriorCentre(x);
             foreach (var id in txIds)
                 grad[txIndex[id]] += 2 * TxRefPrior / txIds.Count * (x[txIndex[id]] - txPriorRef[id] - centre);
+            for (int a = baseParams; a < totalParams; a++)
+            {
+                const double h = 1e-3;
+                var plus = x.Clone(); var minus = x.Clone();
+                plus[a] += h; minus[a] -= h;
+                grad[a] = (Objective(plus) - Objective(minus)) / (2 * h);
+            }
             return grad;
         }
 
@@ -181,12 +195,40 @@ public class PerNodeAbsorptionRxTx : IOptimizer
             initial[t] = Math.Clamp(txPriorRef[id], lower[t], upper[t]);
         }
 
+        foreach (var (id, a) in angleIndex)
+        {
+            existingSettings.TryGetValue(id, out var ns);
+            lower[a] = -360; upper[a] = 720;
+            lower[a + 1] = -90; upper[a + 1] = 90;
+            initial[a] = AntennaGain.Azimuth(ns?.Calibration.Azimuth) ?? 0;
+            initial[a + 1] = AntennaGain.Elevation(ns?.Calibration.Elevation) ?? 0;
+        }
+
         try
         {
             var solver = new BfgsBMinimizer(1e-8, 1e-8, 1e-8, 10000);
             var result = solver.FindMinimum(ObjectiveFunction.Gradient(Objective, Gradient), lower, upper, initial);
             var x = result.MinimizingPoint.Clone();
+            foreach (var (id, a) in angleIndex)
+            {
+                var best = x.Clone();
+                var bestLoss = Objective(best);
+                for (int az = 0; az < 360; az += 45)
+                    for (int el = -90; el <= 90; el += 45)
+                    {
+                        var seed = x.Clone(); seed[a] = az; seed[a + 1] = el;
+                        var loss = Objective(seed);
+                        if (loss < bestLoss) { best = seed; bestLoss = loss; }
+                    }
+                x = solver.FindMinimum(ObjectiveFunction.Gradient(Objective, Gradient), lower, upper, best).MinimizingPoint.Clone();
+            }
             for (int i = 0; i < totalParams; i++) x[i] = Math.Clamp(x[i], lower[i], upper[i]);
+
+            foreach (var a in angleIndex.Values)
+            {
+                x[a] = AntennaGain.Azimuth(x[a])!.Value;
+                x[a + 1] = AntennaGain.Elevation(x[a + 1])!.Value;
+            }
 
             // Each node's own dB residuals at the fitted values, rather than the global objective, which
             // is the same for every node and includes the priors.
@@ -197,6 +239,11 @@ public class PerNodeAbsorptionRxTx : IOptimizer
             foreach (var id in rxIds)
             {
                 var n = or.Nodes.GetOrAdd(id);
+                if (angleIndex.TryGetValue(id, out var a))
+                {
+                    n.Azimuth = AntennaGain.Azimuth(x[a]);
+                    n.Elevation = AntennaGain.Elevation(x[a + 1]);
+                }
                 n.RxOffsetRssi = x[rxIndex[id]];
                 n.Absorption = x[rxIndex[id] + 1];
                 n.Error = rms.Get(id);

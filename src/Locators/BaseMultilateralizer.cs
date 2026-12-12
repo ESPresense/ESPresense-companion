@@ -25,7 +25,51 @@ public abstract class BaseMultilateralizer : ILocate
         Logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance;
     }
 
-    public abstract bool Locate(Scenario scenario);
+    private DeviceToNode[]? _antennaReadings;
+
+    /// <summary>Iterates antenna correction on detached readings, committing only the final position to the filter.</summary>
+    public bool Locate(Scenario scenario)
+    {
+        var readings = scenario.TakeReadings(Device);
+        var rawDistances = readings.Select(n => n.Distance).ToArray();
+        var calibrations = readings.Select(n => State.NodeSettings?.Get(n.Node.Id).Calibration).ToArray();
+        var directional = readings.Where((n, i) => (n.Node.Floors?.Contains(Floor) ?? false) && n.Node.AntennaProfile != null && calibrations[i]?.Azimuth != null && calibrations[i]?.Elevation != null).Any();
+        _antennaReadings = readings;
+        if (directional) scenario.BeginRefinement();
+        var applied = false;
+        try
+        {
+            var moved = LocateCore(scenario);
+            if (!directional) return moved;
+            for (int iteration = 0; iteration < 2 && scenario.Confidence is > 0; iteration++)
+            {
+                var position = scenario.Location;
+                for (int i = 0; i < readings.Length; i++)
+                {
+                    var dn = readings[i];
+                    var c = calibrations[i];
+                    var gain = AntennaGain.Db(dn.Node.AntennaProfile, c?.Azimuth, c?.Elevation, dn.Node.Location, position);
+                    var absorption = c?.Absorption ?? OptimizationResults.DefaultAbsorption;
+                    if (absorption > 0 && double.IsFinite(absorption))
+                        dn.Distance = rawDistances[i] * Math.Pow(10, gain / (10 * absorption));
+                }
+                moved |= LocateCore(scenario);
+            }
+            scenario.EndRefinement(apply: true);
+            applied = true;
+            if (scenario.Confidence is not > 0) return false;
+            AssignRoom(scenario);
+            return scenario.Location.DistanceTo(scenario.LastLocation) >= 0.1;
+        }
+        finally
+        {
+            for (int i = 0; i < readings.Length; i++) readings[i].Distance = rawDistances[i];
+            _antennaReadings = null;
+            if (directional && !applied) scenario.EndRefinement(apply: false);
+        }
+    }
+
+    protected abstract bool LocateCore(Scenario scenario);
 
     /// <summary>
     /// Initializes scenario with valid nodes and performs initial validation
@@ -35,7 +79,7 @@ public abstract class BaseMultilateralizer : ILocate
     {
         var confidence = scenario.Confidence ?? 0;
 
-        nodes = scenario.TakeReadings(Device)
+        nodes = (_antennaReadings ?? scenario.TakeReadings(Device))
             .Where(a => a.Node?.Floors?.Contains(Floor) ?? false)
             .OrderBy(a => a.Distance)
             .ToArray();

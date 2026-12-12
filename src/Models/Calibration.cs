@@ -2,6 +2,7 @@
 
 public class Calibration
 {
+    public Dictionary<string, NodeCalibrationSummary> Nodes { get; } = new();
     public double? RMSE { get; set; }
     public double? R { get; set; }
     public double? BestRMSE { get; set; }
@@ -12,3 +13,5 @@ public class Calibration
     /// <summary>Display names excluded from automatic calibration; raw links remain visible for diagnosis.</summary>
     public HashSet<string> Excluded { get; } = new();
 }
+
+public sealed record NodeCalibrationSummary(string? Name, string? Antenna, double? Azimuth, double? Elevation, double? Absorption, int? RxOffsetRssi, int? TxRefRssi);

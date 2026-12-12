@@ -110,7 +110,8 @@ public class NodeController(
             // Null is the default, every floor; an empty list is a node on none of them. Keep the two apart.
             Floors = value.Floors,
             Stationary = value.Stationary,
-            Calibrate = value.Calibrate
+            Calibrate = value.Calibrate,
+            Antenna = string.IsNullOrWhiteSpace(value.Antenna) ? null : value.Antenna.Trim()
         };
         if (entry.Id == null && entry.Name == null)
             return BadRequest(new { error = "A node needs an id or a name." });
@@ -165,11 +166,12 @@ public class NodeController(
         public string[]? Floors { get; set; }
         public bool Stationary { get; set; } = true;
         public bool Calibrate { get; set; } = true;
+        public string? Antenna { get; set; }
 
         internal static NodeConfig From(ConfigNode node) => new()
         {
             Id = node.GetId(), Name = node.Name, Point = node.Point, Floors = node.Floors,
-            Stationary = node.Stationary, Calibrate = node.Calibrate
+            Stationary = node.Stationary, Calibrate = node.Calibrate, Antenna = node.Antenna
         };
     }
 

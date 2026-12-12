@@ -154,9 +154,11 @@ public sealed record OptimizerNodeProposal(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Absorption,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? RxOffsetRssi,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? TxRefRssi,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Error)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Error,
+    double? Azimuth = null,
+    double? Elevation = null)
 {
-    public static OptimizerNodeProposal From(ProposedValues v) => new(v.Absorption, v.RxOffsetRssi, v.TxRefRssi, v.Error);
+    public static OptimizerNodeProposal From(ProposedValues v) => new(v.Absorption, v.RxOffsetRssi, v.TxRefRssi, v.Error, v.Azimuth, v.Elevation);
 }
 
 /// <summary>

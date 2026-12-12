@@ -32,6 +32,13 @@ public class CalibrationService(State state, NodeSettingsStore nsd)
         var settings = new Dictionary<string, NodeSettings>();
         NodeSettings Settings(string id) => settings.TryGetValue(id, out var ns) ? ns : settings[id] = nsd.Get(id);
 
+        foreach (var node in state.Nodes.Values)
+        {
+            var ns = Settings(node.Id).Calibration;
+            var profile = state.Config?.Nodes.FirstOrDefault(n => n.GetId() == node.Id)?.Antenna;
+            c.Nodes[node.Id] = new(node.Name, profile, ns.Azimuth, ns.Elevation, ns.Absorption, ns.RxOffsetRssi, ns.TxRefRssi);
+        }
+
         // Process traditional Node-to-Node relationships. Only stationary tx/rx, as for the anchored-device
         // loop below and the optimizer's measures: a node that moves (stationary: false) has no fixed
         // distance to its peer, so its pair would be noise in R/RMSE.

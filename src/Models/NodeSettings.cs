@@ -83,6 +83,11 @@ public class FilteringSettings
 
 public class CalibrationSettings
 {
+    /// <summary>Companion-side antenna orientation in degrees; never sent to firmware.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public double? Azimuth { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public double? Elevation { get; set; }
     public int? RxRefRssi { get; set; }
     /// <summary>Receiver offset, added to every raw reading: rssi = raw + RxOffsetRssi (firmware v5's rx_offset_rssi).</summary>
     [System.ComponentModel.Description("Receiver offset in dB, added to every raw reading this node receives (rssi = raw + rxOffsetRssi). Default 0.")]

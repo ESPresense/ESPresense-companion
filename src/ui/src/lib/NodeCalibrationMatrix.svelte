@@ -222,6 +222,21 @@
 			</div>
 		{/if}
 
+		{#if $calibration?.nodes && Object.keys($calibration.nodes).length}
+			<details class="card preset-tonal p-4 mb-4">
+				<summary class="cursor-pointer font-semibold">Node calibration settings</summary>
+				<div class="overflow-x-auto mt-3">
+					<table class="table text-sm">
+						<thead><tr><th>Node</th><th>Antenna</th><th>Azimuth</th><th>Elevation</th><th>Absorption</th><th>Receiver offset</th><th>TX reference</th></tr></thead>
+						<tbody>
+							{#each Object.entries($calibration.nodes) as [id, node] (id)}
+								<tr><td>{node.name ?? id}</td><td>{node.antenna ?? 'Isotropic'}</td><td>{node.azimuth != null ? `${node.azimuth}°` : 'Uncalibrated'}</td><td>{node.elevation != null ? `${node.elevation}°` : 'Uncalibrated'}</td><td>{node.absorption ?? 'Default'}</td><td>{node.rxOffsetRssi ?? 'Default'}</td><td>{node.txRefRssi ?? 'Default'}</td></tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			</details>
+		{/if}
 		<!-- Calibration Statistics -->
 		{#if $calibration?.optimizerState}
 			<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">

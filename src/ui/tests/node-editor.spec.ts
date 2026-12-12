@@ -30,7 +30,7 @@ async function recordConfigWrites(page: Page, entry: Record<string, unknown>) {
 test.describe('Node editor', () => {
 	test('edits a configured node and saves only its config.yaml entry', async ({ page }) => {
 		await mockApi(page, { stubWebSocket: true, nodes: [node({})] });
-		const writes = await recordConfigWrites(page, { id: 'office', name: 'Office', point: [1, 2, 0.5], floors: ['1'], stationary: true, calibrate: true });
+		const writes = await recordConfigWrites(page, { id: 'office', name: 'Office', point: [1, 2, 0.5], floors: ['1'], stationary: true, calibrate: true, antenna: 'pcb_ifa' });
 
 		await page.goto('/nodes');
 		await page.getByRole('button', { name: 'Edit node' }).click();
@@ -48,7 +48,7 @@ test.describe('Node editor', () => {
 		expect(writes[0]).toEqual({
 			method: 'PUT',
 			path: 'office/config',
-			body: { id: 'office', name: 'Office', point: [1, 2, 1.25], floors: ['1'], stationary: true, calibrate: false }
+			body: { id: 'office', name: 'Office', point: [1, 2, 1.25], floors: ['1'], stationary: true, calibrate: false, antenna: 'pcb_ifa' }
 		});
 	});
 

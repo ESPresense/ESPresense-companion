@@ -357,3 +357,14 @@ devices:
 # Devices to NOT track
 exclude_devices:
   - id: "iBeacon:e5ca1ade-f007-ba11-0000-000000000000-*" # These are junk, we alias them to node:*
+
+# Directional receiver antennas (optional). Reference a profile by adding
+# antenna: pcb_ifa to a node above. Built-ins: pcb_ifa, dev_board, 3d_pifa,
+# 3d_pifa_pro, external_dipole. Nodes remain isotropic until both companion-side
+# azimuth/elevation angles have been calibrated. Angles are never sent to firmware.
+# Custom profiles override built-ins of the same name:
+# antennas:
+#   custom_panel:
+#     g_max_db: 6
+#     pattern_exponent: 2
+#     back_loss_db: 15

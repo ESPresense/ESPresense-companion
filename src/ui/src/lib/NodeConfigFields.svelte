@@ -30,6 +30,11 @@
 		<span class="text-surface-800-200">Name</span>
 		<input class="input" type="text" bind:value={node.name} />
 	</label>
+	<label class="label">
+		<span class="text-surface-800-200">Antenna profile</span>
+		<input class="input" type="text" placeholder="Isotropic when empty" bind:value={node.antenna} />
+		<span class="text-xs text-surface-600-400">A built-in profile such as pcb_ifa, or a custom profile from config.yaml.</span>
+	</label>
 	<div class="grid gap-3 sm:grid-cols-3">
 		<label class="label">
 			<span class="text-surface-800-200">X (meters)</span>
