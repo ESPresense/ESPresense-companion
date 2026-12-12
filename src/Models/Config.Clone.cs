@@ -226,7 +226,8 @@ namespace ESPresense.Models
                 Password = Password,
                 ClientId = ClientId,
                 DiscoveryTopic = DiscoveryTopic,
-                ReadOnly = ReadOnly
+                ReadOnly = ReadOnly,
+                PublishMap = PublishMap
             };
         }
     }

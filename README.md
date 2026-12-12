@@ -41,6 +41,23 @@ a metal enclosure, say); it stays anchored. Turning a node or device back on col
 rather than restoring the old ones. The calibration matrix still shows the excluded links, marked ⊘;
 the summary metrics count only the rest.
 
+## MQTT floor-plan images
+
+To let MQTT clients such as [Surveyor](https://github.com/ESPresense/surveyor)
+display the floor plan, add `publish_map: true` to your existing `mqtt:`
+section in `config.yaml`. Companion publishes a retained message on
+`espresense/companion/map/config` when it connects and when the floor plan
+changes. Set `publish_map: false` to clear that retained message. A read-only
+Companion does not publish or clear it.
+
+The version 1 JSON message contains a `revision` and a `floors` array. Each floor
+has an ID, optional name, and a standalone SVG with width and height in pixels.
+The bounds give the image's edge coordinates in metres as `minX`, `minY`,
+`maxX`, and `maxY`. The `flipX` and `flipY` flags give the image axes. The
+room IDs and names let clients resolve an unambiguous room display name. The
+map contains the floor plan and configured receiver dots. Device estimates
+continue to go to their existing topics.
+
 ## Need Help?
 - Join our [Discord Community](https://discord.gg/jbqmn7V6n6)
 - Check the [Troubleshooting Guide](https://espresense.com/companion/troubleshooting)

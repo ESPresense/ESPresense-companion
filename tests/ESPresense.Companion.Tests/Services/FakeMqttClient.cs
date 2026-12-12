@@ -29,6 +29,9 @@ internal sealed class FakeMqttClient : IMqttClient
     /// <summary>Awaited at the start of every ConnectAsync, to hold a connect in flight.</summary>
     public Func<Task>? ConnectGate;
 
+    /// <summary>Awaited before recording a publish to simulate a delayed broker acknowledgment.</summary>
+    public Func<string, CancellationToken, Task>? PublishGate;
+
     /// <summary>Called after each subscribe, e.g. to deliver retained messages.</summary>
     public Func<string, Task>? OnSubscribed;
 
@@ -92,13 +95,14 @@ internal sealed class FakeMqttClient : IMqttClient
             : handlers(new MqttClientDisconnectedEventArgs(clientWasConnected, null!, reason, "", new List<MqttUserProperty>(), null!));
     }
 
-    public Task<MqttClientPublishResult> PublishAsync(MqttApplicationMessage applicationMessage, CancellationToken cancellationToken = default)
+    public async Task<MqttClientPublishResult> PublishAsync(MqttApplicationMessage applicationMessage, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Disposed, this);
         if (!IsConnected) throw new MQTTnet.Exceptions.MqttClientNotConnectedException();
+        if (PublishGate != null) await PublishGate(applicationMessage.Topic, cancellationToken);
         lock (_sync)
             Published.Add(new Publish(applicationMessage.Topic, applicationMessage.Payload.IsEmpty ? null : applicationMessage.ConvertPayloadToString(), applicationMessage.Retain));
-        return Task.FromResult(new MqttClientPublishResult(null, MqttClientPublishReasonCode.Success, "", new List<MqttUserProperty>()));
+        return new MqttClientPublishResult(null, MqttClientPublishReasonCode.Success, "", new List<MqttUserProperty>());
     }
 
     public async Task<MqttClientSubscribeResult> SubscribeAsync(MqttClientSubscribeOptions options, CancellationToken cancellationToken = default)
