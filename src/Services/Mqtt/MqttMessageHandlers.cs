@@ -236,7 +236,8 @@ internal sealed class DiscoveryHandler(IMqttEventSink sink, Func<string> discove
                 throw new MqttMessageProcessingException("Failed to deserialize discovery message", topic, payload, "Discovery");
             }
 
-            if (AutoDiscovery.DeviceIdFromStateTopic(msg.Component, msg.Message.StateTopic) == null)
+            var deviceId = AutoDiscovery.DeviceIdFromStateTopic(msg.Component, msg.Message.StateTopic);
+            if (deviceId == null)
             {
                 // Companion diagnostics also use origin.name=ESPresense Companion, but are not BLE fields.
                 if (route.Component == "sensor") return Task.CompletedTask;
@@ -248,7 +249,7 @@ internal sealed class DiscoveryHandler(IMqttEventSink sink, Func<string> discove
                 Topic = topic,
                 Component = msg.Component,
                 DiscoveryId = msg.DiscoveryId,
-                DeviceId = AutoDiscovery.DeviceIdFromStateTopic(msg.Component, msg.Message.StateTopic),
+                DeviceId = deviceId,
                 AutoDiscover = msg
             });
             return Task.CompletedTask;

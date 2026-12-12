@@ -36,11 +36,14 @@ public class Device
         return sb.ToString();
     }
 
-    [STJ.JsonIgnore]
-    public ConcurrentDictionary<string, SensorReading> Sensors { get; } = new(StringComparer.Ordinal);
+    private ConcurrentDictionary<string, SensorReading>? _sensors;
+    internal ConcurrentDictionary<string, SensorReading> Sensors => _sensors ??= new(StringComparer.Ordinal);
 
     [STJ.JsonPropertyName("sensors"), STJ.JsonIgnore(Condition = STJ.JsonIgnoreCondition.WhenWritingNull)]
-    public IReadOnlyDictionary<string, SensorReading>? SensorValues => Sensors.IsEmpty ? null : Sensors.ToDictionary(p => p.Key, p => p.Value);
+    public IReadOnlyDictionary<string, SensorReading>? SensorValues => _sensors is { IsEmpty: false } ? _sensors : null;
+
+    // A configured display name can differ from the name used by tracking rules.
+    internal string? AdvertisedName { get; set; }
     internal bool IsGoveeH5105 { get; set; }
     public string Id { get; init; }
     public string? Name { get; set; }

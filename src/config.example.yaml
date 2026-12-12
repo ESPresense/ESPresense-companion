@@ -340,8 +340,12 @@ nodes:
     point: [-2, 15, 0.5]
     floors: ["first"]
 
-# Devices to track
+# Devices to track. Temperature, humidity and battery sensors appear automatically
+# in Home Assistant when a tracked device reports them.
 devices:
+  # - id: name:gvh5105_1128
+  #   name: Upstairs Govee
+  #   sensor_timeout_secs: 300  # Optional, seconds since the last reading of each field
   - name: "*" # Track all named devices
   - id: "tile:*" # Track all tiles
   - id: "irk:*" # Track all IRKs
@@ -358,11 +362,3 @@ devices:
 # Devices to NOT track
 exclude_devices:
   - id: "iBeacon:e5ca1ade-f007-ba11-0000-000000000000-*" # These are junk, we alias them to node:*
-
-# Sensor-only BLE device: all receivers update the same Home Assistant device.
-# devices:
-#   - id: name:gvh5105_1128
-#     name: Upstairs Govee
-#     track: false
-#     sensors: true
-#     sensor_timeout_secs: 300

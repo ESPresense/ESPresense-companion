@@ -1,5 +1,5 @@
+using System.Collections.Concurrent;
 using System.Globalization;
-using System.Threading.Channels;
 using ESPresense.Controllers;
 using ESPresense.Events;
 using ESPresense.Models;
@@ -16,26 +16,23 @@ public sealed class DeviceSensorService : BackgroundService
     private readonly ILeaseService _leases;
     private readonly ILogger<DeviceSensorService> _logger;
     private readonly TimeProvider _time;
-    private readonly Channel<Func<Task>> _work = Channel.CreateUnbounded<Func<Task>>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly ConcurrentQueue<Action> _work = new();
+    private readonly ConcurrentDictionary<string, string> _discoveredTopics = new();
     private readonly Dictionary<string, SensorDevice> _devices = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _suppressed = new(StringComparer.OrdinalIgnoreCase);
-    private LeaseHandle? _lease;
     private long _connectionVersion = -1;
     private bool _refresh;
-    private volatile bool _companionOnline;
+    private TaskCompletionSource<bool> _previousStatus = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private sealed class SensorDevice(Device device)
     {
-        public Device Device { get; set; } = device;
-        public Dictionary<string, Reading> Fields { get; } = new(StringComparer.Ordinal);
+        public Device Device { get; } = device;
+        public Dictionary<string, Publication> Fields { get; } = new(StringComparer.Ordinal);
     }
 
-    private sealed class Reading(AutoDiscovery discovery)
+    private sealed class Publication(AutoDiscovery discovery)
     {
         public AutoDiscovery Discovery { get; } = discovery;
-        public double? Value;
-        public DateTimeOffset Received;
-        public string? Receiver;
         public double? PublishedValue;
         public DateTimeOffset Published;
         public bool? Online;
@@ -52,8 +49,8 @@ public sealed class DeviceSensorService : BackgroundService
         _leases = leases;
         _logger = logger;
         _time = time ?? TimeProvider.System;
-        config.ConfigChanged += (_, _) => Queue(() => { _suppressed.Clear(); return Task.CompletedTask; });
-        events.DeviceRemoved += (_, e) => Queue(() => RemoveAsync(e.DeviceId));
+        config.ConfigChanged += (_, _) => _work.Enqueue(_suppressed.Clear);
+        events.DeviceRemoved += (_, e) => _work.Enqueue(() => Remove(e.DeviceId));
     }
 
     public override Task StartAsync(CancellationToken cancellationToken)
@@ -65,188 +62,202 @@ public sealed class DeviceSensorService : BackgroundService
         return base.StartAsync(cancellationToken);
     }
 
-    private void Queue(Func<Task> work) => _work.Writer.TryWrite(work);
-
     private Task OnMessage(DeviceMessageEventArgs args)
     {
-        if (!args.Retained && (args.Payload.Temperature.HasValue || args.Payload.Humidity.HasValue || args.Payload.Battery.HasValue)
-            && Enrollment(args.DeviceId, args.Payload.Name) != null)
+        if (!args.Retained && (args.Payload.Temperature.HasValue || args.Payload.Humidity.HasValue || args.Payload.Battery.HasValue))
         {
             var received = _time.GetUtcNow();
-            Queue(() => ReceiveAsync(args, received));
+            _work.Enqueue(() => Receive(args, received));
         }
         return Task.CompletedTask;
     }
 
-    private void OnDiscovery(object? sender, PreviousDeviceDiscoveredEventArgs args)
+    internal void OnDiscovery(object? sender, PreviousDeviceDiscoveredEventArgs args)
     {
-        if (args.Component == "sensor") Queue(() => RestoreAsync(args));
+        if (args.Component != "sensor") return;
+        // The connection hook runs before the background queue drains. Only use concrete
+        // field topics from Companion discovery, never device patterns from config.yaml.
+        if (args.AutoDiscover?.Message.StateTopic is { } topic)
+            _discoveredTopics[args.DiscoveryId] = topic;
+        else
+            _discoveredTopics.TryRemove(args.DiscoveryId, out _);
+        _work.Enqueue(() => Restore(args));
     }
 
     internal Task OnRawMessage(MqttApplicationMessageReceivedEventArgs args)
     {
-        if (args.ApplicationMessage.Topic == MqttTopics.CompanionStatus)
-            _companionOnline = args.ApplicationMessage.ConvertPayloadToString() == MqttTopics.Online;
+        if (args.ApplicationMessage is { Topic: MqttTopics.CompanionStatus, Retain: true })
+            _previousStatus.TrySetResult(args.ApplicationMessage.ConvertPayloadToString() == MqttTopics.Online);
         if (args.ApplicationMessage.Topic == MqttTopics.HomeAssistantStatus && args.ApplicationMessage.ConvertPayloadToString() == "online")
-            Queue(() => { _refresh = true; return Task.CompletedTask; });
+            _work.Enqueue(() => _refresh = true);
         return Task.CompletedTask;
     }
 
     // Direct client publication avoids recursively connecting through the coordinator during its handshake.
     internal async Task BeforeOnlineAsync(IMqttClient client)
     {
-        var owner = _leases.GetStatus("sensors");
-        if (_companionOnline && owner is { IsOwned: false } && owner.InstanceId != "nobody" && owner.ExpiresAt > _time.GetUtcNow().UtcDateTime)
+        // Subscription acknowledgements can arrive before MQTTnet dispatches retained messages.
+        // Status is subscribed last. A new broker has no previous status, so bound the wait.
+        var previous = _previousStatus.Task;
+        await Task.WhenAny(previous, Task.Delay(TimeSpan.FromSeconds(1)));
+        _previousStatus = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var owner = _leases.GetStatus(MultiScenarioLocator.LocatingLeaseName);
+        if (previous.IsCompletedSuccessfully && previous.Result &&
+            owner is { IsOwned: false, InstanceId: not "nobody" } && owner.ExpiresAt > _time.GetUtcNow().UtcDateTime)
             return;
-        var ids = (_state.Config?.Devices ?? [])
-            .Where(c => c.Sensors && !string.IsNullOrWhiteSpace(c.Id))
-            .Select(c => _settings.Get(c.Id!)?.Id ?? c.Id!).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        foreach (var id in ids)
-            foreach (var field in AutoDiscovery.SensorFields)
-                await client.PublishStringAsync(MqttTopics.SensorAvailability(id, field), MqttTopics.Offline, retain: true);
+        foreach (var topic in _discoveredTopics.Values)
+            await client.PublishStringAsync(topic + "/availability", MqttTopics.Offline, retain: true);
     }
 
-    private ConfigDevice? Enrollment(string id, string? name)
+    private TrackDecision Tracking(string id, string? name)
     {
-        if (_state.IsExcluded(id, name) || _settings.IsRetired(id)) return null;
-        var config = (_state.Config?.Devices ?? []).FirstOrDefault(c => c.Sensors && c.SensorTimeoutSecs > 0
-            && (string.Equals(c.Id, id, StringComparison.OrdinalIgnoreCase)
-                || (c.Id != null && string.Equals(_settings.Get(c.Id)?.Id, id, StringComparison.OrdinalIgnoreCase))));
-        return config != null && !_state.IsExcluded(id, config.Name ?? _settings.Get(id)?.Name ?? name) ? config : null;
+        if (_settings.IsRetired(id)) return TrackDecision.NotTracked;
+        var decision = _state.TrackingRules.ShouldTrack(id, name);
+        if (!decision.Track && _settings.Get(id)?.HasAnchor == true && !_state.IsExcluded(id, name))
+            return new TrackDecision(true);
+        return decision;
     }
 
-    internal Task ReceiveAsync(DeviceMessageEventArgs args, DateTimeOffset? received = null)
+    internal void Receive(DeviceMessageEventArgs args, DateTimeOffset? received = null)
     {
-        if (args.Retained || args.DeviceId.StartsWith("node:", StringComparison.OrdinalIgnoreCase)) return Task.CompletedTask;
-        var config = Enrollment(args.DeviceId, args.Payload.Name);
-        if (config == null) return Task.CompletedTask;
-        if (!_devices.TryGetValue(args.DeviceId, out var sensor))
+        if (args.Retained || args.DeviceId.StartsWith("node:", StringComparison.OrdinalIgnoreCase)) return;
+        _devices.TryGetValue(args.DeviceId, out var sensor);
+        var known = sensor?.Device ?? _state.Devices.GetValueOrDefault(args.DeviceId);
+        var name = !string.IsNullOrWhiteSpace(args.Payload.Name) ? args.Payload.Name : known?.AdvertisedName ?? known?.Name;
+        if (known != null) known.AdvertisedName = name;
+        var decision = Tracking(args.DeviceId, name);
+        if (!decision.Track) return;
+        if (sensor == null)
         {
             var device = _state.Devices.GetOrAdd(args.DeviceId, id => new Device(id, null, TimeSpan.FromSeconds(_state.Config?.Timeout ?? 30)) { Check = true });
+            device.AdvertisedName = name;
             sensor = new SensorDevice(device);
-            _devices.Add(args.DeviceId, sensor);
+            _devices.Add(device.Id, sensor);
         }
-        sensor.Device = _state.Devices.GetOrAdd(args.DeviceId, sensor.Device);
         if (args.Payload.Name is { } advertised &&
             (advertised.StartsWith("GVH5105_", StringComparison.OrdinalIgnoreCase)
                 || advertised.StartsWith("Govee_H5105_", StringComparison.OrdinalIgnoreCase)))
             sensor.Device.IsGoveeH5105 = true;
-        sensor.Device.Name = config.Name ?? _settings.Get(args.DeviceId)?.Name ?? args.Payload.Name ?? sensor.Device.Name;
+        sensor.Device.Name = decision.ConfiguredName ?? _settings.Get(sensor.Device.Id)?.Name ?? name;
         var now = received ?? _time.GetUtcNow();
         Update("temperature", args.Payload.Temperature);
         Update("humidity", args.Payload.Humidity);
         Update("battery", args.Payload.Battery);
-        return Task.CompletedTask;
 
         void Update(string field, double? value)
         {
             if (value is not { } v || !double.IsFinite(v) || (field != "temperature" && (v < 0 || v > 100))
                 || _suppressed.Contains(args.DeviceId + "/" + field)) return;
-            if (!sensor.Fields.TryGetValue(field, out var reading))
-                sensor.Fields.Add(field, reading = new Reading(AutoDiscovery.Sensor(sensor.Device, field, config.SensorTimeoutSecs)));
-            if (reading.Remove) return;
-            reading.Value = v;
-            reading.Received = now;
-            reading.Receiver = args.NodeId;
-            reading.Remove = false;
+            if (!sensor.Fields.TryGetValue(field, out var publication))
+                sensor.Fields.Add(field, publication = new Publication(AutoDiscovery.Sensor(sensor.Device, field, decision.SensorTimeoutSecs)));
+            if (publication.Remove) return;
             sensor.Device.LastSeen = now.UtcDateTime;
             sensor.Device.Sensors[field] = new SensorReading(v, now, args.NodeId, true);
         }
     }
 
-    internal Task RestoreAsync(PreviousDeviceDiscoveredEventArgs args)
+    private void Restore(PreviousDeviceDiscoveredEventArgs args)
     {
-        if (args.Component != "sensor") return Task.CompletedTask;
         if (args.AutoDiscover == null)
         {
             foreach (var (id, sensor) in _devices)
-                foreach (var (field, reading) in sensor.Fields)
-                    if (reading.Discovery.DiscoveryId == args.DiscoveryId && !reading.Remove)
+                foreach (var (field, publication) in sensor.Fields)
+                    if (publication.Discovery.DiscoveryId == args.DiscoveryId && !publication.Remove)
                     {
-                        reading.Remove = true;
+                        publication.Remove = true;
                         _suppressed.Add(id + "/" + field);
                     }
-            return Task.CompletedTask;
+            return;
         }
 
         var discovery = args.AutoDiscover;
-        var idFromTopic = AutoDiscovery.DeviceIdFromStateTopic("sensor", discovery.Message.StateTopic);
-        if (idFromTopic == null) return Task.CompletedTask;
-        var fieldName = discovery.Message.StateTopic!.Split('/').Last();
+        if (args.DeviceId is not { } idFromTopic || discovery.Message.StateTopic is not { } topic) return;
+        var fieldName = topic[(topic.LastIndexOf('/') + 1)..];
         if (!_devices.TryGetValue(idFromTopic, out var entry))
         {
             var device = _state.Devices.GetValueOrDefault(idFromTopic) ?? new Device(idFromTopic, null,
-                TimeSpan.FromSeconds(_state.Config?.Timeout ?? 30)) { Name = discovery.Message.Device?.Name };
+                TimeSpan.FromSeconds(_state.Config?.Timeout ?? 30)) { Name = discovery.Message.Device?.Name, Check = true };
+            if (Tracking(idFromTopic, device.Name).Track)
+                device = _state.Devices.GetOrAdd(idFromTopic, device);
             if (discovery.Message.Device is { Manufacturer: "Govee", Model: "H5105" }) device.IsGoveeH5105 = true;
             _devices.Add(idFromTopic, entry = new SensorDevice(device));
         }
         // Our own retained config echo must not replace a live reading or refresh its deadline.
         if (!entry.Fields.ContainsKey(fieldName))
-            entry.Fields.Add(fieldName, new Reading(discovery) { Remove = Enrollment(idFromTopic, entry.Device.Name) == null });
-        return Task.CompletedTask;
+            entry.Fields.Add(fieldName, new Publication(discovery));
     }
 
-    internal Task RemoveAsync(string id)
+    private void Remove(string id)
     {
         if (_devices.TryGetValue(id, out var entry))
-            foreach (var reading in entry.Fields.Values) reading.Remove = true;
-        return Task.CompletedTask;
+            foreach (var publication in entry.Fields.Values) publication.Remove = true;
     }
 
     internal async Task TickAsync(bool ownsLease, bool force = false)
     {
-        if (!ownsLease || _mqtt.IsReadOnly) return;
-        var now = _time.GetUtcNow();
-        var refresh = force || _refresh || _connectionVersion != _mqtt.ConnectionVersion;
-        _connectionVersion = _mqtt.ConnectionVersion;
-        _refresh = false;
+        // Drain the reports already waiting. New arrivals belong to the next pass.
+        for (var remaining = _work.Count; remaining > 0 && _work.TryDequeue(out var work); remaining--)
+            work();
+
+        var publish = ownsLease && !_mqtt.IsReadOnly;
+        var connectionVersion = _mqtt.ConnectionVersion;
+        var refresh = force || _refresh || _connectionVersion != connectionVersion;
         foreach (var (id, entry) in _devices.ToArray())
         {
-            var config = Enrollment(id, entry.Device.Name);
-            foreach (var (field, reading) in entry.Fields.ToArray())
+            var advertised = entry.Device.AdvertisedName ?? entry.Device.Name;
+            var decision = Tracking(id, advertised);
+            var name = decision.ConfiguredName ?? _settings.Get(id)?.Name ?? advertised;
+            if (decision.Track && name != null) entry.Device.Name = name;
+            foreach (var (field, publication) in entry.Fields.ToArray())
             {
-                if (reading.Remove || config == null)
+                if (publication.Remove || !decision.Track)
                 {
-                    // Remove from the map before the broker's empty-config echo can arrive.
-                    await reading.Discovery.Delete(_mqtt);
+                    entry.Device.Sensors.TryRemove(field, out _);
+                    if (!publish) continue;
+                    await publication.Discovery.Delete(_mqtt);
                     await _mqtt.EnqueueAsync(MqttTopics.SensorAvailability(id, field), null, true);
                     await _mqtt.EnqueueAsync(MqttTopics.SensorState(id, field), null, true);
                     entry.Fields.Remove(field);
-                    entry.Device.Sensors.TryRemove(field, out _);
                     continue;
                 }
-                var name = config.Name ?? _settings.Get(id)?.Name;
-                if (name != null) entry.Device.Name = name;
-                reading.Discovery.Message.Device = AutoDiscovery.DeviceMetadata(entry.Device);
-                reading.Discovery.Message.ExpireAfter = config.SensorTimeoutSecs;
-                var online = reading.Value.HasValue && now - reading.Received < TimeSpan.FromSeconds(config.SensorTimeoutSecs);
-                if (reading.Value.HasValue && reading.Receiver != null)
-                    entry.Device.Sensors[field] = new SensorReading(reading.Value.Value, reading.Received, reading.Receiver, online);
-                if (refresh) reading.Discovery.Invalidate();
-                // A restored entity starts offline, even if its retained availability said online.
-                if (!online && (reading.Online != false || refresh))
-                {
-                    await _mqtt.EnqueueAsync(MqttTopics.SensorAvailability(id, field), MqttTopics.Offline, true);
-                    reading.Online = false;
-                }
-                await reading.Discovery.Send(_mqtt);
-                if (online)
-                {
-                    var heartbeat = TimeSpan.FromSeconds(Math.Min(30, config.SensorTimeoutSecs / 2.0));
-                    if (refresh || reading.PublishedValue != reading.Value || reading.Online != true || now - reading.Published >= heartbeat)
-                    {
-                        await _mqtt.EnqueueAsync(MqttTopics.SensorState(id, field), reading.Value!.Value.ToString("G", CultureInfo.InvariantCulture));
-                        reading.PublishedValue = reading.Value;
-                        reading.Published = now;
-                    }
-                    if (reading.Online != true || refresh)
-                    {
-                        await _mqtt.EnqueueAsync(MqttTopics.SensorAvailability(id, field), MqttTopics.Online, true);
-                        reading.Online = true;
-                    }
-                }
+
+                entry.Device.Sensors.TryGetValue(field, out var sample);
+                var fresh = sample != null && _time.GetUtcNow() - sample.LastReceived < TimeSpan.FromSeconds(decision.SensorTimeoutSecs);
+                if (sample != null && sample.Available != fresh)
+                    entry.Device.Sensors[field] = sample with { Available = fresh };
+                if (publish)
+                    await PublishField(entry.Device, field, publication, fresh ? sample : null, decision.SensorTimeoutSecs, refresh);
             }
             if (entry.Fields.Count == 0) _devices.Remove(id);
+        }
+        _connectionVersion = connectionVersion;
+        _refresh = !publish;
+    }
+
+    private async Task PublishField(Device device, string field, Publication publication, SensorReading? sample, int timeout, bool refresh)
+    {
+        publication.Discovery.Message.ExpireAfter = timeout;
+        if (refresh) publication.Discovery.Invalidate();
+        if (sample == null && (publication.Online != false || refresh))
+        {
+            await _mqtt.EnqueueAsync(MqttTopics.SensorAvailability(device.Id, field), MqttTopics.Offline, true);
+            publication.Online = false;
+        }
+        await publication.Discovery.Send(_mqtt, device);
+        if (sample == null) return;
+
+        var now = _time.GetUtcNow();
+        var heartbeat = TimeSpan.FromSeconds(Math.Min(30, timeout / 2.0));
+        if (refresh || publication.PublishedValue != sample.Value || publication.Online != true || now - publication.Published >= heartbeat)
+        {
+            await _mqtt.EnqueueAsync(MqttTopics.SensorState(device.Id, field), sample.Value.ToString("G", CultureInfo.InvariantCulture));
+            publication.PublishedValue = sample.Value;
+            publication.Published = now;
+        }
+        if (publication.Online != true || refresh)
+        {
+            await _mqtt.EnqueueAsync(MqttTopics.SensorAvailability(device.Id, field), MqttTopics.Online, true);
+            publication.Online = true;
         }
     }
 
@@ -258,24 +269,8 @@ public sealed class DeviceSensorService : BackgroundService
             {
                 try
                 {
-                    // Bound one batch so incoming radio traffic cannot starve expiry and heartbeat publication.
-                    for (var i = 0; i < 256 && _work.Reader.TryRead(out var work); i++)
-                        await work();
-                    if (_mqtt.IsReadOnly || (_devices.Count == 0 && !(_state.Config?.Devices ?? []).Any(c => c.Sensors)))
-                        await Task.Delay(1000, stoppingToken);
-                    else
-                    {
-                        if (_lease == null || !_lease.HasLease())
-                        {
-                            if (_lease != null) await _lease.DisposeAsync();
-                            _lease = await _leases.AcquireAsync("sensors", TimeSpan.FromSeconds(1), stoppingToken);
-                        }
-                        try { await TickAsync(_lease?.HasLease() == true); }
-                        catch (Exception ex) { _logger.LogWarning(ex, "Sensor publication failed; retrying"); }
-                        var interval = (_state.Config?.Devices ?? []).Where(c => c.Sensors && c.SensorTimeoutSecs > 0)
-                            .Select(c => Math.Min(1.0, c.SensorTimeoutSecs / 2.0)).DefaultIfEmpty(1).Min();
-                        await Task.Delay(TimeSpan.FromSeconds(interval), stoppingToken);
-                    }
+                    await TickAsync(_leases.HasLease(MultiScenarioLocator.LocatingLeaseName));
+                    await Task.Delay(500, stoppingToken);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -287,7 +282,6 @@ public sealed class DeviceSensorService : BackgroundService
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested) { }
         finally
         {
-            if (_lease != null) await _lease.DisposeAsync();
             _mqtt.DeviceMessageReceivedAsync -= OnMessage;
             _mqtt.PreviousDeviceDiscovered -= OnDiscovery;
             _mqtt.MqttMessageReceivedAsync -= OnRawMessage;

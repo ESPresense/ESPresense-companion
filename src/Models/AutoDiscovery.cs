@@ -12,9 +12,8 @@ namespace ESPresense.Models;
 public class AutoDiscovery
 {
     private readonly ILogger _logger;
-    private string? _sentPayload;
-    private string? _sentPrefix;
-    private Device? _device;
+    private readonly Device? _device;
+    private (string Prefix, string? Name, bool Govee, int? Expiry)? _sent;
 
     public DiscoveryRecord Message { get; set; }
     public string DiscoveryId { get; internal set; }
@@ -48,21 +47,23 @@ public class AutoDiscovery
         Message = message;
     }
 
-    public void Invalidate() => _sentPayload = null;
+    public void Invalidate() => _sent = null;
 
-    public async Task Send(IMqttCoordinator mqtt)
+    public async Task Send(IMqttCoordinator mqtt, Device? device = null)
     {
-        if (_device != null)
+        // The idle loop also checks for renames. Skip rebuilding and serializing unchanged configs.
+        device ??= _device;
+        var prefix = mqtt.DiscoveryTopic;
+        var current = (prefix, device?.Name, device?.IsGoveeH5105 == true, Message.ExpireAfter);
+        if (_sent == current) return;
+        if (device != null)
         {
-            Message.Device = DeviceMetadata(_device);
-            if (Component == "device_tracker") Message.Name = _device.Name;
+            Message.Device = DeviceMetadata(device);
+            if (Component == "device_tracker") Message.Name = device.Name;
         }
-        var payload = MqttPayloads.Discovery(Message);
-        if (_sentPayload == payload && _sentPrefix == mqtt.DiscoveryTopic) return;
         _logger.LogDebug("[+] Discovery {Component} {DiscoveryId}", Component, DiscoveryId);
-        await mqtt.EnqueueAsync(MqttTopics.DiscoveryConfig(mqtt.DiscoveryTopic, Component, DiscoveryId), payload, true);
-        _sentPayload = payload;
-        _sentPrefix = mqtt.DiscoveryTopic;
+        await mqtt.EnqueueAsync(MqttTopics.DiscoveryConfig(prefix, Component, DiscoveryId), MqttPayloads.Discovery(Message), true);
+        _sent = current;
     }
 
     public async Task Delete(IMqttCoordinator mqtt)
@@ -72,7 +73,7 @@ public class AutoDiscovery
         Invalidate();
     }
 
-    internal static DeviceRecord DeviceMetadata(Device device)
+    private static DeviceRecord DeviceMetadata(Device device)
     {
         var name = device.Name ?? device.Id;
         var h5105 = device.IsGoveeH5105 || name.StartsWith("GVH5105_", StringComparison.OrdinalIgnoreCase)
@@ -89,16 +90,14 @@ public class AutoDiscovery
         };
     }
 
-    internal static readonly string[] SensorFields = ["temperature", "humidity", "battery"];
+    private static readonly string[] SensorFields = ["temperature", "humidity", "battery"];
 
     internal static AutoDiscovery Sensor(Device device, string field, int timeout)
     {
         if (!SensorFields.Contains(field)) throw new ArgumentOutOfRangeException(nameof(field));
         // Hash the full ID: lossy punctuation replacement would merge distinct devices.
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(device.Id.ToLowerInvariant()))).ToLowerInvariant();
-        var result = new AutoDiscovery("sensor", device);
-        result.DiscoveryId = $"espresense-sensor-{hash}-{field}";
-        result.Message = new DiscoveryRecord
+        return new AutoDiscovery("sensor", $"espresense-sensor-{hash}-{field}", new DiscoveryRecord
         {
             Name = field == "temperature" ? "Temperature" : field == "humidity" ? "Humidity" : "Battery",
             UniqueId = $"espresense-companion-{device.Id}-{field}",
@@ -113,8 +112,7 @@ public class AutoDiscovery
             AvailabilityMode = "all",
             Device = DeviceMetadata(device),
             Origin = new OriginRecord { Name = "ESPresense Companion" }
-        };
-        return result;
+        });
     }
 
     internal static string? DeviceIdFromStateTopic(string component, string? topic)
@@ -124,7 +122,7 @@ public class AutoDiscovery
         if (component == "device_tracker" && parts is ["espresense", "companion", var id] && id.Length > 0)
             return id;
         if (component == "sensor" && parts is ["espresense", "companion", var sensorId, "sensors", var field]
-            && sensorId.Length > 0 && SensorFields.Contains(field)) return sensorId;
+            && sensorId.Length > 0 && sensorId.IndexOfAny(['+', '#']) < 0 && SensorFields.Contains(field)) return sensorId;
         return null;
     }
 

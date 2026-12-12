@@ -67,7 +67,6 @@ internal static class MqttTopics
     public static IReadOnlyList<string> Subscriptions(string discoveryTopic) =>
     [
         CompanionLeasePrefix + "+",
-        CompanionStatus,
         "espresense/devices/+/+",
         "espresense/settings/+/config",
         "espresense/rooms/+/+",
@@ -76,5 +75,6 @@ internal static class MqttTopics
         SensorDiscoveryFilter(discoveryTopic),
         HomeAssistantStatus,
         "espresense/companion/+/attributes",
+        CompanionStatus, // Subscribe last so retained sensor discovery precedes the previous status.
     ];
 }

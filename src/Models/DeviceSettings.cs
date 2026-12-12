@@ -39,5 +39,6 @@ public class DeviceSettings
     public bool? Calibrate { get; set; }
 
     [JsonIgnore]
-    public bool HasAnchor => X.HasValue && Y.HasValue && Z.HasValue;
+    public bool HasAnchor => X is { } x && Y is { } y && Z is { } z
+        && double.IsFinite(x) && double.IsFinite(y) && double.IsFinite(z);
 }

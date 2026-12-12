@@ -49,7 +49,6 @@ public class MqttTopicsTests
         Assert.That(MqttTopics.Subscriptions("homeassistant"), Is.EqualTo(new[]
         {
             "espresense/companion/lease/+",
-            "espresense/companion/status",
             "espresense/devices/+/+",
             "espresense/settings/+/config",
             "espresense/rooms/+/+",
@@ -58,6 +57,7 @@ public class MqttTopicsTests
             "homeassistant/sensor/+/config",
             "homeassistant/status",
             "espresense/companion/+/attributes",
+            "espresense/companion/status",
         }));
     }
 
