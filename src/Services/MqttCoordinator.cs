@@ -257,35 +257,11 @@ public class MqttCoordinator : IMqttCoordinator, IMqttEventSink, IDisposable
     public async Task ClearRetainedAsync(string topicFilter, CancellationToken cancellationToken = default)
     {
         var client = await _connection.GetClientAsync(cancellationToken);
-        var topics = new HashSet<string>();
-        var sync = new object();
-
-        Task handler(MqttApplicationMessageReceivedEventArgs arg)
-        {
-            var topic = arg.ApplicationMessage.Topic;
-            if (MqttTopicFilterComparer.Compare(topic, topicFilter) == MqttTopicFilterCompareResult.IsMatch)
-                lock (sync) topics.Add(topic);
-            return Task.CompletedTask;
-        }
-
-        try
-        {
-            client.ApplicationMessageReceivedAsync += handler;
-            await client.SubscribeAsync(topicFilter);
-            await Task.Delay(ClearRetainedWindow, cancellationToken);
-            await client.UnsubscribeAsync(topicFilter);
-        }
-        finally
-        {
-            client.ApplicationMessageReceivedAsync -= handler;
-        }
-
-        List<string> toClear;
-        lock (sync) toClear = [.. topics];
+        var toClear = await MqttRetainedTopics.ReadAsync(client, topicFilter, ClearRetainedWindow, cancellationToken);
 
         foreach (var topic in toClear)
             await EnqueueAsync(topic, null, true);
 
-        _logger.LogDebug("Cleared {Count} retained messages for pattern {Pattern}", toClear.Count, LogSanitizer.Strip(topicFilter));
+        _logger.LogDebug("Cleared {Count} retained messages for pattern {Pattern}", toClear.Length, LogSanitizer.Strip(topicFilter));
     }
 }

@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 using System.Xml.Linq;
 using ESPresense.Models;
@@ -13,8 +12,11 @@ namespace ESPresense.Services;
 internal sealed class MqttFloorPlanPublisher(Func<Config?> readConfig, ILogger logger)
 {
     private readonly SemaphoreSlim _updates = new(1, 1);
-    private string? _lastPayload;
-    private bool _published;
+    private readonly Dictionary<string, string?> _publishedFloors = new(StringComparer.Ordinal);
+    private string? _lastManifest;
+    private bool _manifestPublished;
+
+    internal TimeSpan RetainedReadWindow { get; init; } = TimeSpan.FromSeconds(1);
 
     internal async Task PublishAsync(IMqttClient client, bool reconnect, CancellationToken cancellationToken)
     {
@@ -27,25 +29,34 @@ internal sealed class MqttFloorPlanPublisher(Func<Config?> readConfig, ILogger l
                 if (config == null || config.Mqtt?.PublishMap is not bool enabled || MqttReadOnly.IsReadOnly(config.Mqtt))
                     return;
 
-                var payload = enabled ? Build(config) : null;
-                if (!reconnect && _published && payload == _lastPayload) return;
-
-                var message = new MqttApplicationMessageBuilder()
-                    .WithTopic(MqttTopics.CompanionMap)
-                    .WithPayload(payload ?? "")
-                    .WithRetainFlag()
-                    .WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce)
-                    .Build();
+                var (manifest, floors) = enabled ? Build(config) : (null, new Dictionary<string, string>(StringComparer.Ordinal));
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 deadline.CancelAfter(TimeSpan.FromSeconds(5));
-                var result = await client.PublishAsync(message, deadline.Token).ConfigureAwait(false);
-                if (!result.IsSuccess)
+                var token = deadline.Token;
+
+                if (reconnect)
                 {
-                    logger.LogWarning("The MQTT broker rejected the Companion floor plan: {Reason}", result.ReasonCode);
-                    return;
+                    // Discover maps left from an earlier process or floors removed while Companion was offline.
+                    var retained = await MqttRetainedTopics.ReadAsync(client, MqttTopics.CompanionMapFloors, RetainedReadWindow, token)
+                        .ConfigureAwait(false);
+                    foreach (var topic in retained) _publishedFloors.TryAdd(topic, null);
                 }
-                _lastPayload = payload;
-                _published = true;
+
+                // The index names exact floor revisions. Publish it only after the corresponding images are retained.
+                foreach (var (topic, payload) in floors)
+                {
+                    if (!reconnect && _publishedFloors.TryGetValue(topic, out var last) && last == payload) continue;
+                    if (!await PublishRetainedAsync(client, topic, payload, token).ConfigureAwait(false)) return;
+                    _publishedFloors[topic] = payload;
+                }
+                if (reconnect || !_manifestPublished || manifest != _lastManifest)
+                {
+                    if (!await PublishRetainedAsync(client, MqttTopics.CompanionMap, manifest, token).ConfigureAwait(false)) return;
+                    _lastManifest = manifest;
+                    _manifestPublished = true;
+                }
+                foreach (var topic in _publishedFloors.Keys.Where(topic => !floors.ContainsKey(topic)).ToArray())
+                    if (await PublishRetainedAsync(client, topic, null, token).ConfigureAwait(false)) _publishedFloors.Remove(topic);
             }
             finally
             {
@@ -62,17 +73,40 @@ internal sealed class MqttFloorPlanPublisher(Func<Config?> readConfig, ILogger l
         }
     }
 
-    internal static string? Build(Config config)
+    private async Task<bool> PublishRetainedAsync(IMqttClient client, string topic, string? payload, CancellationToken token)
+    {
+        var message = new MqttApplicationMessageBuilder().WithTopic(topic).WithPayload(payload ?? "")
+            .WithRetainFlag().WithQualityOfServiceLevel(MqttQualityOfServiceLevel.AtLeastOnce).Build();
+        var result = await client.PublishAsync(message, token).ConfigureAwait(false);
+        if (!result.IsSuccess)
+            logger.LogWarning("The MQTT broker rejected the Companion floor plan: {Reason}", result.ReasonCode);
+        return result.IsSuccess;
+    }
+
+    internal static (string? Manifest, Dictionary<string, string> Floors) Build(Config config)
     {
         var map = config.Map ?? new ConfigMap();
         var floors = (config.Floors ?? []).Select(floor => BuildFloor(floor, map, config.Nodes ?? []))
             .OfType<FloorImage>().OrderBy(floor => floor.Id, StringComparer.Ordinal).ToArray();
-        if (floors.Length == 0) return null;
-        var json = JsonSerializer.SerializeToUtf8Bytes(floors, JsonDefaults.Web);
-        var revision = Convert.ToHexString(SHA256.HashData(json)).ToLowerInvariant();
-        return JsonSerializer.Serialize(new { version = 1, revision, floors }, JsonDefaults.Web);
+        var payloads = new Dictionary<string, string>(StringComparer.Ordinal);
+        var index = new List<FloorRevision>();
+        foreach (var floor in floors)
+        {
+            var topic = MqttTopics.CompanionMapFloor(floor.Id);
+            if (payloads.ContainsKey(topic)) continue;
+            var revision = Revision(JsonSerializer.SerializeToUtf8Bytes(floor, JsonDefaults.Web));
+            payloads.Add(topic, JsonSerializer.Serialize(new { version = 2, revision, floor }, JsonDefaults.Web));
+            index.Add(new FloorRevision(floor.Id, revision));
+        }
+        if (index.Count == 0) return (null, payloads);
+        var mapRevision = Revision(JsonSerializer.SerializeToUtf8Bytes(index, JsonDefaults.Web));
+        var manifest = JsonSerializer.Serialize(new { version = 2, revision = mapRevision, floors = index }, JsonDefaults.Web);
+        return (manifest, payloads);
     }
 
+    private static string Revision(byte[] json) => Convert.ToHexString(SHA256.HashData(json)).ToLowerInvariant();
+
+    private sealed record FloorRevision(string Id, string Revision);
     private sealed record Bounds(double MinX, double MinY, double MaxX, double MaxY, bool FlipX, bool FlipY);
     private sealed record RoomLabel(string Id, string? Name);
     private sealed record FloorImage(string Id, string? Name, Bounds Bounds, int Width, int Height, string Svg, RoomLabel[] Rooms);

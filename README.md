@@ -45,18 +45,27 @@ the summary metrics count only the rest.
 
 To let MQTT clients such as [Surveyor](https://github.com/ESPresense/surveyor)
 display the floor plan, add `publish_map: true` to your existing `mqtt:`
-section in `config.yaml`. Companion publishes a retained message on
-`espresense/companion/map/config` when it connects and when the floor plan
-changes. Set `publish_map: false` to clear that retained message. A read-only
-Companion does not publish or clear it.
+section in `config.yaml`. Each floor is published as a retained message on
+`espresense/companion/map/floor/<floor-id>`. The floor ID is percent-encoded
+as a single MQTT topic segment. A retained index at
+`espresense/companion/map/config` lists the current floor IDs and their
+revisions. Clients can subscribe to one floor directly or subscribe to
+`espresense/companion/map/floor/+` and resolve the index.
 
-The version 1 JSON message contains a `revision` and a `floors` array. Each floor
-has an ID, optional name, and a standalone SVG with width and height in pixels.
-The bounds give the image's edge coordinates in metres as `minX`, `minY`,
-`maxX`, and `maxY`. The `flipX` and `flipY` flags give the image axes. The
-room IDs and names let clients resolve an unambiguous room display name. The
-map contains the floor plan and configured receiver dots. Device estimates
-continue to go to their existing topics.
+Both messages use JSON version 2. A floor message contains `revision` and
+`floor`. The floor contains its ID, optional name, a standalone SVG, and its
+width and height in pixels. The `bounds` give the image's edge coordinates
+in metres as `minX`, `minY`, `maxX`, and `maxY`, with `flipX` and `flipY`
+for the image axes. Room IDs and names allow clients to resolve an
+unambiguous room display name. The index has its own `revision` and a
+`floors` array of `{id, revision}` entries. Only combine a floor with an index
+that names the same floor revision.
+
+Companion refreshes the changed images and their index as the floor plan
+changes. Set `publish_map: false` to clear the retained index and floor
+images. Companion uses its broker read access to `espresense/companion/map/floor/+`
+to discover stale floor topics on startup. A read-only instance leaves the
+retained maps alone. Device estimates continue on their existing topics.
 
 ## Need Help?
 - Join our [Discord Community](https://discord.gg/jbqmn7V6n6)
