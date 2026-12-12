@@ -77,6 +77,52 @@ public class MqttFloorPlanPublisherTests
 
     [TestCase(false)]
     [TestCase(true)]
+    public async Task AppliesRefreshRequestedWhileInitialMapPublicationIsInFlight(bool disablePublishing)
+    {
+        var config = Setup();
+        var initialPayload = MqttFloorPlanPublisher.Build(config);
+        MqttFloorPlanPublisher publisher = new(() => config, NullLogger.Instance);
+        var publishStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var acknowledgePublish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var client = new FakeMqttClient
+        {
+            PublishGate = (topic, cancellationToken) => topic == MqttTopics.CompanionMap && publishStarted.TrySetResult()
+                ? acknowledgePublish.Task.WaitAsync(cancellationToken)
+                : Task.CompletedTask
+        };
+        using var connection = new MqttConnection(() => Task.FromResult<(ConfigMqtt?, ConfigMqtt)>((config.Mqtt.Clone(), config.Mqtt.Clone())),
+            () => client, NullLogger.Instance, publisher);
+
+        var connecting = connection.GetClientAsync();
+        var timeout = TimeSpan.FromSeconds(5);
+        try
+        {
+            await publishStarted.Task.WaitAsync(timeout);
+            if (disablePublishing)
+                config.Mqtt.PublishMap = false;
+            else
+                config.Floors[0].Rooms![0].Points![0][0] = 0.5;
+            connection.OnConfigChanged(config.Mqtt);
+            await connection.RefreshFloorPlanAsync();
+        }
+        finally
+        {
+            acknowledgePublish.TrySetResult();
+        }
+        await connecting.WaitAsync(timeout);
+
+        var latestPayload = disablePublishing ? null : MqttFloorPlanPublisher.Build(config);
+        var maps = client.Published.Where(message => message.Topic == MqttTopics.CompanionMap).ToArray();
+        Assert.That(maps, Is.EqualTo(new[]
+        {
+            new FakeMqttClient.Publish(MqttTopics.CompanionMap, initialPayload, true),
+            new FakeMqttClient.Publish(MqttTopics.CompanionMap, latestPayload, true)
+        }));
+        Assert.That(client.ConnectCalls, Is.EqualTo(1));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
     public async Task SkipsMapPublishesWhenUnsetOrReadOnly(bool readOnly)
     {
         var config = Setup();

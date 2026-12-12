@@ -83,6 +83,7 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
     //    client's DisconnectedAsync callback (MQTTnet thread) and the reconnect loop (thread pool).
     private int _configChangesSignalled;
     private int _configChangesApplied;
+    private int _floorPlanRefreshPending;
 
     public MqttConnection(ConfigSource getConfig, Func<IMqttClient> createClient, ILogger? logger,
         MqttFloorPlanPublisher? floorPlan = null)
@@ -138,8 +139,17 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
 
     internal Task RefreshFloorPlanAsync()
     {
+        // Signal before checking for a client so a reload racing the first publish is either applied
+        // here or picked up by InitializeClientAsync after it exposes the connected client.
+        Interlocked.Exchange(ref _floorPlanRefreshPending, 1);
+        return PublishPendingFloorPlanAsync();
+    }
+
+    private Task PublishPendingFloorPlanAsync()
+    {
         var client = _mqttClient;
-        return client?.IsConnected == true && !ReconnectRequired && _floorPlan != null
+        return _floorPlan != null && client?.IsConnected == true && !ReconnectRequired &&
+               Interlocked.Exchange(ref _floorPlanRefreshPending, 0) != 0
             ? _floorPlan.PublishAsync(client, reconnect: false, _shutdownCts.Token)
             : Task.CompletedTask;
     }
@@ -402,6 +412,7 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
             StartReconnectLoop(mqttClient);
         }
 
+        await PublishPendingFloorPlanAsync().ConfigureAwait(false);
         return mqttClient;
     }
 
