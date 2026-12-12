@@ -88,9 +88,11 @@ mark() { mosquitto_pub -h "$broker" -t "$events" -m "$1"; }
    current. Confirm the position changes when the robot moves.
 2. In the same shell, run `mark "run start"` before leaving the dock. Drive to each numbered
    stop using travel only. Once stopped, wait for a **new** pose within 0.25 m of the target,
-   then run `mark "01 start" && sleep 60 && mark "01 end"` before moving again.
+   then run `mark "01 start" && sleep 62 && mark "01 end"` before moving again.
+   The extra 2 s allow for differences in marker delivery time. Only the first 60 s after
+   the recorded start count toward settling and scoring.
    Use the corresponding number at each stop. Mark a missed target with `mark "01 missed"`.
-   Return to the dock and record the final 60 s there the same way.
+   Return to the dock and use the same command with the final stop number.
 3. Run `mark "run end"`. Verify that the end marker reached the file. Stop both processes
    with the commands below, including on an aborted run. Stop log collection too.
 
@@ -128,16 +130,18 @@ Reconstruct each device's state and attributes in arrival order.
   fresh attributes. A bare floor can have a valid position but does not count as a room.
 - Record the share of the beacon's window with usable coordinates. Report incomplete coverage
   and keep unplaced time in the right-room denominator. Never turn an absent fix into zero
-  error. A stop with no usable coordinates has no error score. Do not declare an improvement
-  from reduced coverage.
+  error. A valid stop with no usable coordinates has no distance error score and counts
+  as a room miss. For example, if eight of ten valid stops are correct and the other two
+  have no fixes, report **8 of 10** for right room. Do not declare an improvement from
+  reduced coverage.
 
 | Row | Definition |
 | --- | --- |
-| Stops scored | Valid stops with usable coordinates, out of the route total. List any omitted stop numbers |
+| Stops scored | Valid stops with usable coordinates, out of the route total. List omitted stop numbers by reason (invalid dwell or no fix) |
 | Position coverage | Seconds with usable beacon coordinates across valid dwells divided by their total scored seconds |
 | Median error | Median over scored stops of each stop's time-weighted median horizontal error |
 | Worst 10% | Time-weighted 90th percentile of horizontal error pooled across scored stops |
-| Right room | Scored stops where the true room was published for more than 20 of 40 seconds |
+| Right room | Out of all valid stops, count those with usable coordinates where the true room was published for more than 20 of 40 seconds. A stop with no fix counts as a miss |
 | Wrong floor | Share of usable beacon time with `z` in the bounds of a different floor |
 | Near-node error | Median horizontal error for the dock stop, if scored |
 | Room changes per device-hour | For stationary tags, count every state value change, including transitions to and from a floor or `not_home`. Divide by total tag-hours between run markers |
@@ -202,9 +206,15 @@ from the MQTT series.
 
 ## Comparing PRs
 
-Compare only the same series and the same scored stops. If either run missed stops, recompute
-both sets of robot metrics on the common stops. Fewer than 8 common stops out of 10 is
-insufficient. Use the same stationary tags and check coverage before comparing stability.
+Compare runs from the same series. Recompute route metrics on the stops common to both runs.
+Skip a route metric if fewer than 8 of 10 stops qualify for it.
+
+- For right room and position coverage, use every stop with a valid dwell in both runs,
+  including stops with no fix.
+- For median error, worst 10% and wrong floor, also require usable coordinates in both runs.
+
+Compare near-node error separately when both runs scored the dock. Use the same stationary
+tags and check coverage before comparing stability.
 
 Radio conditions and arrival heading vary. These thresholds are provisional estimates until
 we have three runs of `main` on different days to measure repeatability.
