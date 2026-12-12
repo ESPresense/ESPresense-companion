@@ -1,14 +1,42 @@
 # Building
 
-Git Clone, open the folder in VSCode and install dependencies when prompted. You will need to install the .NET SDK 8.0 and Node.js 22. Install pnpm globally using `npm install -g pnpm`, run `pnpm install` in `src/ui` once (the Debug build does not do this for you), then type into the terminal:
+Install the .NET 8 SDK, Node.js 22, and pnpm (`npm install -g pnpm`). From the repository root, install the UI dependencies once and start the app with hot reload.
 
-`dotnet watch --project src`
+```bash
+pnpm -C src/ui install
+./watch
+```
 
-Browse to [http://localhost:5279/]
+Open [localhost:5279](http://localhost:5279/). The backend starts Vite and redirects the browser to port 44490. Vite proxies `/api` and `/ws` to the backend. In production, ASP.NET Core serves the compiled UI directly.
 
-While developing you use vite as your webserver and it proxies /api and /ws to the dotnet webserver.
+Use `dotnet run --project src` to run without hot reload. Bare `dotnet watch` can override the SPA proxy startup settings and leave the UI returning 404. The `./watch` wrapper disables .NET browser refresh so Vite can handle it.
 
-On deployment it's the opposite, the dotnet server runs and serves up precompiled html and js files.
+## Build and test
+
+```bash
+dotnet build
+dotnet test
+pnpm -C src/ui build
+pnpm -C src/ui check
+pnpm -C src/ui lint
+pnpm -C src/ui test:unit --run
+pnpm -C src/ui test
+```
+
+## Companion preview: a UI branch against a running companion
+To try a UI change on real data without building an image or running the backend, point the Vite dev server at a running companion (for example the Home Assistant add-on on port 8267):
+
+```bash
+cd src/ui
+COMPANION_URL=http://<companion-host>:8267 DEV_ALLOWED_HOSTS=<this-machine's-hostname> pnpm start
+```
+
+Then open `http://<this-machine's-hostname>:44490/`. `DEV_ALLOWED_HOSTS` is only needed when the browser is on another machine. Only the UI comes from the branch; `/api` and `/ws` go to that companion, so read-only views are safe but any button that writes (node settings, calibration reset, restart) acts on the real system. Stop the dev server when done.
+
+## Alpha: run a PR's image on a Home Assistant install
+Label a PR `alpha` and its image replaces the installed add-on's image on one Home Assistant install, again on every push while the label stays. `.github/workflows/alpha.yml` turns the label into a GitHub deployment (environment `alpha`), and Crow runs `.crow/alpha.yaml` on it, which feeds `scripts/alpha-remote` to the host over ssh: pull `pr-<number>-<sha7>`, tag it as the version the add-on expects, restart the add-on. The PR has to contain `.crow/alpha.yaml` (rebase onto main) and come from this repo, not a fork. The PR's `Alpha / request` check only means the swap was asked for; whether it happened is the deployment status in the PR's timeline.
+
+By hand: `ALPHA_HOST=<ssh host> scripts/alpha <pr-number>`, `scripts/alpha off` to put the released image back, `scripts/alpha status` for the running commit. Nothing is published and the add-on repo is not involved: the Supervisor still thinks it runs the release, and the next add-on update replaces the PR image. It is for briefly testing one PR on real data, so switch back when done.
 
 ## Release channels and image tags
 
