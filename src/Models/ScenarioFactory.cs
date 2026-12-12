@@ -56,7 +56,9 @@ public sealed class ScenarioFactory(State state, NodeTelemetryStore nts, ILogger
     public IReadOnlyList<LocatorDescriptor> Enabled(Config? c) => All(c).Where(d => d.Enabled).ToList();
 
     /// <summary>The scenarios to locate <paramref name="device"/> with under the current config.</summary>
-    public IEnumerable<Scenario> Create(Device device)
+    public IEnumerable<Scenario> Create(Device device) => Create(device, warnOnFallback: true);
+
+    internal IEnumerable<Scenario> Create(Device device, bool warnOnFallback)
     {
         var config = state.Config;
 
@@ -73,7 +75,7 @@ public sealed class ScenarioFactory(State state, NodeTelemetryStore nts, ILogger
         var enabled = Enabled(config);
         if (enabled.Count == 0)
         {
-            _logger.LogWarning("No locators enabled, using default NelderMead");
+            if (warnOnFallback) _logger.LogWarning("No locators enabled, using default NelderMead");
             enabled = state.Floors.Values.Any()
                 ? [NelderMead(true, floors: null)]
                 : [NearestNodeLocator(true)];

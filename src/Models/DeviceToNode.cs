@@ -29,10 +29,12 @@ public class DeviceToNode(Device device, Node node)
     /// that re-reads it every iteration chases a moving target: it can stop converging and fits a blend
     /// of old and new readings. A newer reading re-queues the device, so solving on a copy loses nothing.
     /// </summary>
-    public DeviceToNode Snapshot()
+    public DeviceToNode Snapshot() => SnapshotFor(Device);
+
+    internal DeviceToNode SnapshotFor(Device owner)
     {
         lock (_gate)
-            return new(Device, Node)
+            return new(owner, Node)
             {
                 Distance = Distance,
                 DistVar = DistVar,

@@ -40,6 +40,7 @@ internal static class MqttTopics
     public static string DeviceMessage(string deviceId, string nodeId) => $"espresense/devices/{deviceId}/{nodeId}";
     public static string DeviceSettings(string deviceId) => $"espresense/settings/{deviceId}/config";
     public static string DeviceAttributes(string deviceId) => $"espresense/companion/{deviceId}/attributes";
+    public static string AnchorError(string deviceId) => $"espresense/companion/{deviceId}/anchor_error";
     public static string DeviceTrackerDiscoveryFilter(string discoveryTopic) => $"{discoveryTopic}/device_tracker/+/config";
 
     /// <summary>Every topic under one node, for clearing its retained state: <c>espresense/rooms/{node}/#</c>.</summary>

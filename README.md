@@ -41,6 +41,27 @@ a metal enclosure, say); it stays anchored. Turning a node or device back on col
 rather than restoring the old ones. The calibration matrix still shows the excluded links, marked ⊘;
 the summary metrics count only the rest.
 
+## Measuring anchor accuracy over MQTT
+
+Subscribe to `espresense/companion/+/anchor_error` to check how closely Companion can locate
+devices whose positions you know. Every 10 seconds the instance holding the locating lease
+publishes a non-retained sample for each tracked anchor, even when its room stays the same.
+Home Assistant still gets the configured position on the normal device topics.
+
+```json
+{"status":"solved","error_m":13.0,"horizontal_error_m":5.0,"z_offset_m":-12.0,"locator":"Nadaraya-Watson","fixes":3,"last_seen":"2026-01-02T03:04:05Z"}
+```
+
+Each sample runs the configured locators on current readings with a fresh filter and no anchor.
+For the winning scenario, `error_m` is the 3D distance from its raw fit to the configured point.
+`horizontal_error_m` measures the floorplan distance and `z_offset_m` is the estimated height
+minus the configured height. `fixes` counts the receivers used and `last_seen` is their newest
+reading in UTC. A quiet tag can produce repeated samples of the same readings.
+
+Only `solved` samples have errors. Count `fallback` (such as nearest node) and `no_fix`
+separately when comparing runs. A perfect fit reports explicit zeros. The calibration switch
+controls training only, so an anchor excluded from calibration can serve as a check.
+
 ## Need Help?
 - Join our [Discord Community](https://discord.gg/jbqmn7V6n6)
 - Check the [Troubleshooting Guide](https://espresense.com/companion/troubleshooting)

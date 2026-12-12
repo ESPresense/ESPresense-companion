@@ -19,7 +19,7 @@ public class MultiScenarioLocator(DeviceTracker dl,
                                    ILeaseService leaseService,
                                    ILogger<MultiScenarioLocator> logger) : BackgroundService
 {
-    private const string LocatingLeaseName = "locating";
+    internal const string LocatingLeaseName = "locating";
 
     internal async Task ProcessDevice(Device device, CancellationToken ct = default)
     {

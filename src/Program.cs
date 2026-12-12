@@ -59,6 +59,7 @@ builder.Services.AddSingleton<LeaseService>();
 builder.Services.AddSingleton<ILeaseService>(provider => provider.GetRequiredService<LeaseService>());
 
 builder.Services.AddHostedService<MultiScenarioLocator>();
+builder.Services.AddHostedService<AnchorErrorService>();
 // A singleton as well as a hosted service, so OptimizerDebugService reads the same runner's history and last cycle.
 builder.Services.AddSingleton<OptimizationRunner>();
 builder.Services.AddHostedService(provider => provider.GetRequiredService<OptimizationRunner>());
