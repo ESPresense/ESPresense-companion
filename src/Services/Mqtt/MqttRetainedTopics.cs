@@ -21,7 +21,11 @@ internal static class MqttRetainedTopics
         try
         {
             client.ApplicationMessageReceivedAsync += handler;
-            await client.SubscribeAsync(topicFilter, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var result = await client.SubscribeAsync(topicFilter, cancellationToken: cancellationToken).ConfigureAwait(false);
+            var reason = result.Items.SingleOrDefault()?.ResultCode;
+            if (reason is not (MqttClientSubscribeResultCode.GrantedQoS0 or MqttClientSubscribeResultCode.GrantedQoS1 or
+                MqttClientSubscribeResultCode.GrantedQoS2))
+                throw new InvalidOperationException($"MQTT retained-topic discovery subscription failed ({reason?.ToString() ?? "missing result"}).");
             subscribed = true;
             await Task.Delay(window, cancellationToken).ConfigureAwait(false);
         }

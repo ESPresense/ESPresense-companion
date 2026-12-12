@@ -138,6 +138,8 @@ internal sealed class MqttFloorPlanPublisher(Func<Config?> readConfig, ILogger l
             var cleared = true;
             foreach (var topic in _publishedFloors.Keys.Where(topic => !floors.ContainsKey(topic)).ToArray())
             {
+                // A clear can take effect even when its acknowledgment is lost.
+                _publishedFloors[topic] = null;
                 if (await PublishRetainedAsync(client, topic, null, token).ConfigureAwait(false)) _publishedFloors.Remove(topic);
                 else cleared = false;
             }

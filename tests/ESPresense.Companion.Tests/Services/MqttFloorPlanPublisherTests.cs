@@ -248,6 +248,76 @@ public class MqttFloorPlanPublisherTests
     }
 
     [Test]
+    public async Task RepublishesRestoredFloorIfItsClearWasNotAcknowledged()
+    {
+        var config = Setup();
+        var floors = config.Floors;
+        var upstairs = MqttTopics.CompanionMapFloor("upstairs");
+        var retained = new Dictionary<string, string>();
+        var client = new FakeMqttClient
+        {
+            PublishReason = message =>
+            {
+                if (!message.Payload.IsEmpty) retained[message.Topic] = message.ConvertPayloadToString();
+                else
+                {
+                    retained.Remove(message.Topic);
+                    if (message.Topic == upstairs) throw new OperationCanceledException("Simulate losing the clear acknowledgment");
+                }
+                return MqttClientPublishReasonCode.Success;
+            }
+        };
+        var publisher = new MqttFloorPlanPublisher(() => config, NullLogger.Instance)
+        {
+            RetainedReadWindow = TimeSpan.Zero,
+            RetryDelay = TimeSpan.FromMinutes(1)
+        };
+        using var connection = new MqttConnection(() => Task.FromResult<(ConfigMqtt?, ConfigMqtt)>((config.Mqtt, config.Mqtt)),
+            () => client, NullLogger.Instance, publisher);
+        await connection.GetClientAsync();
+        var upstairsImage = retained[upstairs];
+        var originalIndex = retained[MqttTopics.CompanionMap];
+
+        config.Floors = [floors[0]];
+        await connection.RefreshFloorPlanAsync();
+        Assert.That(retained.ContainsKey(upstairs), Is.False);
+
+        config.Floors = floors;
+        await connection.RefreshFloorPlanAsync();
+
+        Assert.That(retained.GetValueOrDefault(upstairs), Is.EqualTo(upstairsImage));
+        Assert.That(retained[MqttTopics.CompanionMap], Is.EqualTo(originalIndex));
+    }
+
+    [Test]
+    public async Task RetriesRetainedDiscoveryWhenBrokerInitiallyDeniesSubscription()
+    {
+        var config = Setup();
+        config.Mqtt.PublishMap = false;
+        var oldFloor = MqttTopics.CompanionMapFloor("removed");
+        var denied = false;
+        var client = new FakeMqttClient
+        {
+            SubscribeReason = topic =>
+            {
+                if (topic != MqttTopics.CompanionMapFloors || denied) return MqttClientSubscribeResultCode.GrantedQoS0;
+                denied = true;
+                return MqttClientSubscribeResultCode.NotAuthorized;
+            }
+        };
+        client.OnSubscribed = topic => topic == MqttTopics.CompanionMapFloors
+            ? client.DeliverAsync(oldFloor, "former floor plan", retain: true) : Task.CompletedTask;
+        using var connection = new MqttConnection(() => Task.FromResult<(ConfigMqtt?, ConfigMqtt)>((config.Mqtt, config.Mqtt)),
+            () => client, NullLogger.Instance, Publisher(config));
+
+        await connection.GetClientAsync();
+        await WaitForPublishedAsync(client, message => message.Topic == oldFloor && message.Payload == null);
+
+        Assert.That(client.Subscribed.Count(topic => topic == MqttTopics.CompanionMapFloors), Is.EqualTo(2));
+        Assert.That(client.Unsubscribed, Is.EqualTo(new[] { MqttTopics.CompanionMapFloors }));
+    }
+
+    [Test]
     public async Task CancelledDiscoveryStillUnsubscribes()
     {
         var client = new FakeMqttClient();

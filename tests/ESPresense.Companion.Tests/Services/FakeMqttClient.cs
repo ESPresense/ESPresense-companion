@@ -35,6 +35,7 @@ internal sealed class FakeMqttClient : IMqttClient
 
     /// <summary>Called after each subscribe, e.g. to deliver retained messages.</summary>
     public Func<string, Task>? OnSubscribed;
+    public Func<string, MqttClientSubscribeResultCode>? SubscribeReason;
 
     public bool IsConnected { get; private set; }
     public MqttClientOptions Options { get; private set; } = null!;
@@ -116,12 +117,17 @@ internal sealed class FakeMqttClient : IMqttClient
 
     public async Task<MqttClientSubscribeResult> SubscribeAsync(MqttClientSubscribeOptions options, CancellationToken cancellationToken = default)
     {
+        var results = new List<MqttClientSubscribeResultItem>();
         foreach (var filter in options.TopicFilters)
         {
             lock (_sync) Subscribed.Add(filter.Topic);
-            if (OnSubscribed != null) await OnSubscribed(filter.Topic);
+            var reason = SubscribeReason?.Invoke(filter.Topic) ?? MqttClientSubscribeResultCode.GrantedQoS0;
+            results.Add(new MqttClientSubscribeResultItem(filter, reason));
+            if (OnSubscribed != null && reason is (MqttClientSubscribeResultCode.GrantedQoS0 or
+                MqttClientSubscribeResultCode.GrantedQoS1 or MqttClientSubscribeResultCode.GrantedQoS2))
+                await OnSubscribed(filter.Topic);
         }
-        return new MqttClientSubscribeResult(0, new List<MqttClientSubscribeResultItem>(), "", new List<MqttUserProperty>());
+        return new MqttClientSubscribeResult(0, results, "", new List<MqttUserProperty>());
     }
 
     public Task<MqttClientUnsubscribeResult> UnsubscribeAsync(MqttClientUnsubscribeOptions options, CancellationToken cancellationToken = default)
