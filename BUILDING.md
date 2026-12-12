@@ -20,6 +20,8 @@ pnpm -C src/ui build
 pnpm -C src/ui check
 pnpm -C src/ui lint
 pnpm -C src/ui test:unit --run
+# On first setup and after Playwright upgrades
+pnpm -C src/ui exec playwright install --with-deps
 pnpm -C src/ui test
 ```
 
@@ -28,15 +30,28 @@ To try a UI change on real data without building an image or running the backend
 
 ```bash
 cd src/ui
-COMPANION_URL=http://<companion-host>:8267 DEV_ALLOWED_HOSTS=<this-machine's-hostname> pnpm start
+COMPANION_URL=http://companion.local:8267 DEV_ALLOWED_HOSTS=dev.local pnpm start
 ```
 
-Then open `http://<this-machine's-hostname>:44490/`. `DEV_ALLOWED_HOSTS` is only needed when the browser is on another machine. Only the UI comes from the branch; `/api` and `/ws` go to that companion, so read-only views are safe but any button that writes (node settings, calibration reset, restart) acts on the real system. Stop the dev server when done.
+Replace `companion.local` and `dev.local` with the hostnames of the companion and development machine. Open `http://dev.local:44490/` using the development hostname. `DEV_ALLOWED_HOSTS` is only needed when the browser is on another machine. Only the UI comes from the branch; `/api` and `/ws` go to that companion, so read-only views are safe but any button that writes (node settings, calibration reset, restart) acts on the real system. Stop the dev server when done.
 
 ## Alpha: run a PR's image on a Home Assistant install
-Label a PR `alpha` and its image replaces the installed add-on's image on one Home Assistant install, again on every push while the label stays. `.github/workflows/alpha.yml` turns the label into a GitHub deployment (environment `alpha`), and Crow runs `.crow/alpha.yaml` on it, which feeds `scripts/alpha-remote` to the host over ssh: pull `pr-<number>-<sha7>`, tag it as the version the add-on expects, restart the add-on. The PR has to contain `.crow/alpha.yaml` (rebase onto main) and come from this repo, not a fork. The PR's `Alpha / request` check only means the swap was asked for; whether it happened is the deployment status in the PR's timeline.
 
-By hand: `ALPHA_HOST=<ssh host> scripts/alpha <pr-number>`, `scripts/alpha off` to put the released image back, `scripts/alpha status` for the running commit. Nothing is published and the add-on repo is not involved: the Supervisor still thinks it runs the release, and the next add-on update replaces the PR image. It is for briefly testing one PR on real data, so switch back when done.
+For automatic deployment, install `scripts/alpha-forced-command` and `scripts/alpha-remote` side by side on the Home Assistant host. Configure Crow’s SSH key to run the forced command as described in [the script](scripts/alpha-forced-command). Update the installed copies when either script changes. Crow sends only the image tag over SSH.
+
+Apply the `alpha` label to a PR from this repository that includes `.crow/alpha.yaml`. GitHub requests a deployment on each push while the label remains. Crow waits for the image, then the host swaps the add-on image and restarts the add-on. Check the deployment status in the PR timeline to confirm the swap. The `Alpha / request` check only confirms the request.
+
+For a manual test, use an SSH account with access to `docker` and `ha`. The local helper sends its copy of `scripts/alpha-remote` over SSH. Replace the host and PR number below and run the commands in the same shell.
+
+```bash
+export ALPHA_HOST=your-ha-host
+scripts/alpha 123
+scripts/alpha status
+# After testing, restore the released image
+scripts/alpha off
+```
+
+Remove the `alpha` label before restoring the release to prevent another deployment on the next push. The Supervisor still reports the release version during testing. The next add-on update also replaces the PR image.
 
 ## Release channels and image tags
 
