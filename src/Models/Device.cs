@@ -58,14 +58,14 @@ public class Device
     public DeviceToNode[] CurrentReadings() => Nodes.Values.Select(n => n.Snapshot()).Where(n => n.Current).ToArray();
 
     [STJ.JsonConverter(typeof(RoomConverter))]
-    public Room? Room => Anchor?.Room ?? BestScenario?.Room;
+    public Room? Room => Anchor is { } anchor ? anchor.Room : BestScenario?.Room;
 
     [STJ.JsonConverter(typeof(FloorConverter))]
-    public Floor? Floor => Anchor?.Floor ?? BestScenario?.Floor;
+    public Floor? Floor => Anchor is { } anchor ? anchor.Floor : BestScenario?.Floor;
 
     public int? Confidence => IsAnchored ? 100 : BestScenario?.Confidence;
 
-    public double? Scale => BestScenario?.Scale;
+    public double? Scale => IsAnchored ? null : BestScenario?.Scale;
 
     public int? Fixes => Nodes.Values.Count(dn => dn.Current);
 
@@ -73,7 +73,7 @@ public class Device
     {
         get
         {
-            var lastSeen =  BestScenario?.LastHit ?? Nodes.Values.Max(a => a.LastHit);
+            var lastSeen = (IsAnchored ? null : BestScenario?.LastHit) ?? Nodes.Values.Max(a => a.LastHit);
             if (_lastSeen == null || lastSeen > _lastSeen) _lastSeen = lastSeen;
             return _lastSeen;
         }
@@ -89,8 +89,11 @@ public class Device
     [STJ.JsonIgnore] public Scenario? BestScenario { get; set; }
     [STJ.JsonIgnore] public IList<Scenario> Scenarios { get; } = new List<Scenario>();
 
+    /// <summary>The filtered position before applying the anchor override.</summary>
+    [STJ.JsonIgnore] public Point3D? CalculatedLocation => BestScenario == null ? null : _kalmanLocation.Location;
+
     [STJ.JsonConverter(typeof(Point3DConverter))]
-    public Point3D? Location => Anchor?.Location ?? (BestScenario == null ? null : _kalmanLocation.Location);
+    public Point3D? Location => Anchor?.Location ?? CalculatedLocation;
 
     [STJ.JsonIgnore] public DateTime? LastCalculated { get; set; }
 
@@ -141,18 +144,9 @@ public class Device
 
     public void SetAnchor(DeviceAnchor? anchor)
     {
+        // The anchor is the reference for measuring error. Never feed it into the filter.
         Anchor = anchor;
-        if (anchor != null)
-        {
-            _kalmanLocation.Reset(anchor.Location);
-            // The locator republishes the Anchored attributes: DeviceStatePublisher remembers the last
-            // best_scenario, so this counts as a change even when room and position match.
-            BestScenario = null;
-        }
-        else
-        {
-            Check = true;
-        }
+        if (anchor == null) Check = true;
     }
 
     public virtual IEnumerable<KeyValuePair<string, string>> GetDetails()
