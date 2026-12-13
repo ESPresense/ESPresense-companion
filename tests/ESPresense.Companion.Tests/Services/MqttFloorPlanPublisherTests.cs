@@ -317,8 +317,9 @@ public class MqttFloorPlanPublisherTests
         Assert.That(client.Unsubscribed, Is.EqualTo(new[] { MqttTopics.CompanionMapFloors }));
     }
 
-    [Test]
-    public async Task CancelledDiscoveryStillUnsubscribes()
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task CancelledDiscoveryStillUnsubscribes(bool cancelBeforeSubAck)
     {
         var client = new FakeMqttClient();
         await client.ConnectAsync(new MqttClientOptionsBuilder().WithTcpServer("broker.test").Build());
@@ -326,7 +327,7 @@ public class MqttFloorPlanPublisherTests
         client.OnSubscribed = _ =>
         {
             cancel.Cancel();
-            return Task.CompletedTask;
+            return cancelBeforeSubAck ? Task.FromCanceled(cancel.Token) : Task.CompletedTask;
         };
 
         Assert.ThrowsAsync<TaskCanceledException>(() =>

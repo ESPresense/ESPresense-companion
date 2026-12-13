@@ -17,7 +17,8 @@ internal static class MqttRetainedTopics
             return Task.CompletedTask;
         }
 
-        var subscribed = false;
+        // A missing SUBACK can still mean the broker installed the subscription.
+        var subscriptionDenied = false;
         try
         {
             client.ApplicationMessageReceivedAsync += handler;
@@ -25,14 +26,16 @@ internal static class MqttRetainedTopics
             var reason = result.Items.SingleOrDefault()?.ResultCode;
             if (reason is not (MqttClientSubscribeResultCode.GrantedQoS0 or MqttClientSubscribeResultCode.GrantedQoS1 or
                 MqttClientSubscribeResultCode.GrantedQoS2))
+            {
+                subscriptionDenied = reason.HasValue;
                 throw new InvalidOperationException($"MQTT retained-topic discovery subscription failed ({reason?.ToString() ?? "missing result"}).");
-            subscribed = true;
+            }
             await Task.Delay(window, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
             client.ApplicationMessageReceivedAsync -= handler;
-            if (subscribed)
+            if (!subscriptionDenied)
             {
                 using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(2));
                 try
