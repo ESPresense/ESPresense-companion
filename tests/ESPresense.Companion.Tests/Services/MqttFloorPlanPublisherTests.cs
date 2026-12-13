@@ -91,9 +91,12 @@ public class MqttFloorPlanPublisherTests
         Assert.That(changes.Select(message => message.Topic), Is.EqualTo(new[] { ground, MqttTopics.CompanionMap }));
         Assert.That(changes[0].Payload, Is.Not.EqualTo(initial.Payload));
 
-        config.Floors = [config.Floors[0]];
+        config.Floors[1].Publish = false;
         await connection.RefreshFloorPlanAsync();
-        config.Map.Publish = false;
+        using var index = JsonDocument.Parse(client.Published.Last(message => message.Topic == MqttTopics.CompanionMap).Payload!);
+        Assert.That(index.RootElement.GetProperty("floors").EnumerateArray().Select(entry => entry.GetProperty("id").GetString()),
+            Is.EqualTo(new[] { "ground" }));
+        config.Floors[0].Publish = false;
         await connection.RefreshFloorPlanAsync();
         Assert.That(client.Published.TakeLast(4).Select(message => (message.Topic, message.Payload == null)), Is.EqualTo(new[]
         {
@@ -106,7 +109,7 @@ public class MqttFloorPlanPublisherTests
     public async Task ClearsFloorTopicsLeftByAnEarlierInstanceWhenPublishingIsDisabled()
     {
         var config = Setup();
-        config.Map.Publish = false;
+        foreach (var floor in config.Floors) floor.Publish = false;
         var publisher = Publisher(config);
         var client = new FakeMqttClient();
         var oldFloorTopic = MqttTopics.CompanionMapFloor("removed");
@@ -154,7 +157,7 @@ public class MqttFloorPlanPublisherTests
         {
             await publishStarted.Task.WaitAsync(timeout);
             if (disablePublishing)
-                config.Map.Publish = false;
+                foreach (var floor in config.Floors) floor.Publish = false;
             else
                 config.Floors[0].Rooms![0].Points![0][0] = 0.5;
             connection.OnConfigChanged(config.Mqtt);
@@ -230,7 +233,7 @@ public class MqttFloorPlanPublisherTests
             () => client, NullLogger.Instance, Publisher(config));
         await connection.GetClientAsync();
 
-        config.Map.Publish = false;
+        foreach (var floor in config.Floors) floor.Publish = false;
         await connection.RefreshFloorPlanAsync();
         await WaitForPublishedAsync(client, message => message.Topic == upstairs && message.Payload == null);
 
@@ -284,7 +287,7 @@ public class MqttFloorPlanPublisherTests
     public async Task RetriesRetainedDiscoveryWhenBrokerInitiallyDeniesSubscription()
     {
         var config = Setup();
-        config.Map.Publish = false;
+        foreach (var floor in config.Floors) floor.Publish = false;
         var oldFloor = MqttTopics.CompanionMapFloor("removed");
         var denied = false;
         var client = new FakeMqttClient
@@ -338,7 +341,7 @@ public class MqttFloorPlanPublisherTests
     {
         var config = Setup();
         config.Mqtt.ReadOnly = true;
-        config.Map.Publish = publishMap;
+        foreach (var floor in config.Floors) floor.Publish = publishMap;
         var publisher = Publisher(config);
         var client = new FakeMqttClient();
         using var connection = new MqttConnection(() => Task.FromResult<(ConfigMqtt?, ConfigMqtt)>((config.Mqtt, config.Mqtt)),

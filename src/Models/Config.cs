@@ -146,10 +146,6 @@ namespace ESPresense.Models
 
     public partial class ConfigMap
     {
-        [YamlMember(Alias = "publish", DefaultValuesHandling = DefaultValuesHandling.OmitDefaults)]
-        [System.ComponentModel.DefaultValue(true)]
-        public bool Publish { get; set; } = true;
-
         [YamlMember(Alias = "flip_x")]
         public bool FlipX { get; set; } = false;
 
@@ -312,6 +308,10 @@ namespace ESPresense.Models
 
         [YamlMember(Alias = "name")]
         public string? Name { get; set; }
+
+        [YamlMember(Alias = "publish", DefaultValuesHandling = DefaultValuesHandling.OmitDefaults)]
+        [System.ComponentModel.DefaultValue(true)]
+        public bool Publish { get; set; } = true;
 
         [YamlMember(Alias = "bounds")]
         public double[][]? Bounds { get; set; }

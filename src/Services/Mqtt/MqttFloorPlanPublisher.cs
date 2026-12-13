@@ -100,9 +100,7 @@ internal sealed class MqttFloorPlanPublisher(Func<Config?> readConfig, ILogger l
             if (config?.Mqtt == null || MqttReadOnly.IsReadOnly(config.Mqtt))
                 return true;
 
-            var (manifest, floors) = config.Map?.Publish == false
-                ? (null, new Dictionary<string, string>(StringComparer.Ordinal))
-                : Build(config);
+            var (manifest, floors) = Build(config);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(TimeSpan.FromSeconds(5));
             var token = deadline.Token;
@@ -170,7 +168,8 @@ internal sealed class MqttFloorPlanPublisher(Func<Config?> readConfig, ILogger l
     internal static (string? Manifest, Dictionary<string, string> Floors) Build(Config config)
     {
         var map = config.Map ?? new ConfigMap();
-        var floors = (config.Floors ?? []).Select(floor => BuildFloor(floor, map, config.Nodes ?? []))
+        var floors = (config.Floors ?? []).Where(floor => floor.Publish)
+            .Select(floor => BuildFloor(floor, map, config.Nodes ?? []))
             .OfType<FloorImage>().OrderBy(floor => floor.Id, StringComparer.Ordinal).ToArray();
         var payloads = new Dictionary<string, string>(StringComparer.Ordinal);
         var index = new List<FloorRevision>();

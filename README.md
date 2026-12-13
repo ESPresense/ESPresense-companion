@@ -63,8 +63,10 @@ that names the same floor revision.
 
 Companion refreshes the changed images and their index as the floor plan
 changes. It retries incomplete publishes while the broker session is active.
-Set `publish: false` under `map:` in `config.yaml` to stop publishing and clear
-the retained index and floor images. Companion uses its broker read access to `espresense/map/floor/+`
+Set `publish: false` on a floor in the `floors:` list in `config.yaml` to
+remove its retained image and index entry. The floor stays visible in
+Companion. Disabling the last published floor also clears the retained index.
+Companion uses its broker read access to `espresense/map/floor/+`
 to discover stale floor topics on startup. A read-only instance leaves the
 retained maps alone. Device estimates continue on their existing topics.
 

@@ -128,7 +128,6 @@ namespace ESPresense.Models
         {
             return new ConfigMap
             {
-                Publish = Publish,
                 FlipX = FlipX,
                 FlipY = FlipY,
                 WallThickness = WallThickness,
@@ -252,6 +251,7 @@ namespace ESPresense.Models
             {
                 Id = Id,
                 Name = Name,
+                Publish = Publish,
                 Bounds = Bounds?.Select(b => b.ToArray()).ToArray(),
                 Rooms = Rooms?.Select(r => r.Clone()).ToArray()
             };
