@@ -37,7 +37,7 @@ public class MultiFloorMultilateralizer : ILocate
 
         double Error(IList<double> x, DeviceToNode dn) => (new Point3D(x[0], x[1], x[2]).DistanceTo(dn.Node!.Location)*x[3]) - dn.Distance;
         var nodes = scenario.TakeReadings(_device).OrderBy(a => a.Distance).ToArray();
-        var weights = nodes.Select((dn, i) => _weighting.Get(i, nodes.Length)).ToArray();
+        var weights = nodes.Select((dn, i) => _weighting.Get(i, nodes.Length) * RangePrecision(dn)).ToArray();
         var weightSum = weights.Sum();
         if (weightSum <= 0) weightSum = 1;
 
@@ -70,6 +70,27 @@ public class MultiFloorMultilateralizer : ILocate
                     scenario.Scale ?? 1.0
                 });
                 var result = solver.FindMinimum(obj, init);
+                // A close node constrains a sphere, with positions both above and below it. The
+                // first simplex can settle on the wrong side even with exact ranges; let the other
+                // nodes compare that fit with its vertical reflection before choosing the position.
+                var reflected = result.MinimizingPoint.Clone();
+                reflected[2] = 2 * pos[0].Z - reflected[2];
+                if (nodes.Length >= 4 && result.FunctionInfoAtMinimum.Value > 1e-7 &&
+                    Math.Abs(reflected[2] - result.MinimizingPoint[2]) > 0.1)
+                {
+                    try
+                    {
+                        // MathNet objectives hold mutable evaluation state; a retry must not change
+                        // the first result's recorded point or score while we compare the two.
+                        var alternative = solver.FindMinimum(obj.Fork(), reflected);
+                        if (alternative.FunctionInfoAtMinimum.Value < result.FunctionInfoAtMinimum.Value)
+                            result = alternative;
+                    }
+                    catch (MaximumIterationsException)
+                    {
+                        // Keep the completed first fit if the alternative does not converge.
+                    }
+                }
                 scenario.UpdateLocation(new Point3D(result.MinimizingPoint[0], result.MinimizingPoint[1], result.MinimizingPoint[2]));
                 scenario.Scale = result.MinimizingPoint[3];
                 solvedWeights = weights;
@@ -126,5 +147,17 @@ public class MultiFloorMultilateralizer : ILocate
         scenario.Floor = room?.Floor ?? floors.FirstOrDefault();
         _logger.LogDebug("New location {Device} {Room}@{Location}", _device, _device.Room?.Name ?? "Unknown", scenario.Location);
         return true;
+    }
+
+    private static double RangePrecision(DeviceToNode reading)
+    {
+        // RSSI-derived range error grows with range. Rank alone gives a one-metre reading nearly
+        // the same influence as a much longer one, letting several distant nodes overwhelm it.
+        // Use relative-range precision, with reported variance reducing unstable readings further.
+        var variance = reading.DistVar is { } v && double.IsFinite(v) && v > 0 ? v : 0;
+
+        // A one-square-metre floor caps precision for sub-metre, zero-variance or missing-variance
+        // readings: a steady signal can still have calibration error, so it must not pin the fit.
+        return 1 / Math.Max(1, reading.Distance * reading.Distance + variance);
     }
 }
