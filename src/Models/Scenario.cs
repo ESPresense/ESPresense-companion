@@ -24,7 +24,26 @@ public class Scenario(Config? config, ILocate locator, string? name)
 
     public double? Minimum { get; set; }
     [JsonIgnore] public Point3D LastLocation { get; set; }
-    public Point3D Location => _kalmanLocation.Location;
+    public Point3D Location => _refinedLocation ?? _kalmanLocation.Location;
+    private bool _refining;
+    private Point3D? _refinedLocation;
+    private Point3D _fitBeforeRefinement;
+
+    /// <summary>Stages iterative positions without feeding intermediate estimates into the Kalman filter.</summary>
+    internal void BeginRefinement()
+    {
+        _refining = true;
+        _fitBeforeRefinement = Fit;
+    }
+
+    internal void EndRefinement(bool apply)
+    {
+        var final = _refinedLocation;
+        _refining = false;
+        _refinedLocation = null;
+        if (apply && final.HasValue) UpdateLocation(final.Value);
+        else Fit = _fitBeforeRefinement;
+    }
     public double? Scale { get; set; }
     public int? Fixes { get; set; }
     public string? Name { get; } = name;
@@ -121,6 +140,12 @@ public class Scenario(Config? config, ILocate locator, string? name)
 
     public void UpdateLocation(Point3D newLocation)
     {
+        if (_refining)
+        {
+            Fit = newLocation;
+            _refinedLocation = newLocation;
+            return;
+        }
         LastHit = DateTime.UtcNow;
         LastLocation = Location;
         Fit = newLocation;

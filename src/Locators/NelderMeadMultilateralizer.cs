@@ -21,7 +21,7 @@ public class NelderMeadMultilateralizer : BaseMultilateralizer
         _weighting = WeightingFactory.Create(state.Config?.Locators?.NelderMead?.Weighting);
     }
 
-    public override bool Locate(Scenario scenario)
+    protected override bool LocateCore(Scenario scenario)
     {
         double Error(IList<double> x, DeviceToNode dn) => new Point3D(x[0], x[1], x[2]).DistanceTo(dn.Node!.Location) * x[3] - dn.Distance;
 

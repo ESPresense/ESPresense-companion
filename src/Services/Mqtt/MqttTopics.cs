@@ -8,6 +8,9 @@ internal static class MqttTopics
 {
     public const string Root = "espresense";
 
+    /// <summary>Companion-only, retained receiver orientation; never a firmware setting.</summary>
+    public static string CompanionAntenna(string nodeId) => $"espresense/companion/antenna/{nodeId}/orientation";
+
     /// <summary>Retained companion availability ("online"/"offline"); also the last-will topic.</summary>
     public const string CompanionStatus = "espresense/companion/status";
     public const string Online = "online";
@@ -69,5 +72,6 @@ internal static class MqttTopics
         DeviceTrackerDiscoveryFilter(discoveryTopic),
         "espresense/companion/+/attributes",
         CompanionLeasePrefix + "+",
+        "espresense/companion/antenna/+/orientation",
     ];
 }

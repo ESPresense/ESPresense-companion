@@ -44,6 +44,7 @@ export type NodeConfig = {
 	floors: string[] | null;
 	stationary: boolean;
 	calibrate: boolean;
+	antenna?: string | null;
 };
 
 export interface Device {
@@ -125,6 +126,8 @@ export type NodeSetting = {
 		skipMs: number | null;
 	};
 	calibration: {
+		azimuth?: number | null;
+		elevation?: number | null;
 		absorption: number | null;
 		rxRefRssi: number | null;
 		rxOffsetRssi: number | null;
@@ -273,6 +276,8 @@ export interface OptimizerCycleReport {
 }
 
 export interface CalibrationResponse {
+	nodes?: Record<string, { name?: string; antenna?: string; azimuth?: number; elevation?: number; absorption?: number; rxOffsetRssi?: number; txRefRssi?: number }>;
+
 	matrix: NodeCalibrationMatrix;
 	rmse?: number;
 	r?: number;

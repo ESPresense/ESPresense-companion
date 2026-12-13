@@ -7,7 +7,7 @@ namespace ESPresense.Optimizers;
 internal sealed record AnchorReadings(string Id, Point3D Location, IReadOnlyList<AnchorReading> Readings);
 
 /// <summary>One receiver's averaged raw RSSI (<c>rssi - rxOffset</c> at capture) of an anchor.</summary>
-internal readonly record struct AnchorReading(string RxId, Point3D RxLocation, double RawRssi);
+internal readonly record struct AnchorReading(string RxId, Point3D RxLocation, double RawRssi, ConfigAntenna? Antenna = null);
 
 /// <summary>
 /// How well a calibration fits the anchors (#1868): for each anchor, the dB residual of
@@ -43,7 +43,7 @@ internal static class AnchorFit
                 FormattableString.Invariant($"{g.Key.Id}@{g.Key.Location.X:R},{g.Key.Location.Y:R},{g.Key.Location.Z:R}"),
                 g.Key.Location,
                 g.GroupBy(m => m.Rx.Id, StringComparer.Ordinal)
-                    .Select(r => new AnchorReading(r.Key, r.Last().Rx.Location, r.Average(m => m.Rssi - m.RssiRxOffset!.Value)))
+                    .Select(r => new AnchorReading(r.Key, r.Last().Rx.Location, r.Average(m => m.Rssi - m.RssiRxOffset!.Value), r.Last().Rx.Antenna))
                     .ToList()))
             .Where(a => a.Readings.Count >= MinReceivers)
             .OrderBy(a => a.Id, StringComparer.Ordinal)
@@ -56,7 +56,8 @@ internal static class AnchorFit
     /// <see cref="MinReceivers"/> are not scored.
     /// </summary>
     public static Dictionary<string, (double Sse, int Readings)> Evaluate(
-        IEnumerable<AnchorReadings> anchors, Func<string, (double RxOffset, double Absorption)> receiver)
+        IEnumerable<AnchorReadings> anchors, Func<string, (double RxOffset, double Absorption)> receiver,
+        Func<AnchorReading, Point3D, double>? gain = null)
     {
         var byAnchor = new Dictionary<string, (double, int)>(StringComparer.Ordinal);
         foreach (var anchor in anchors)
@@ -68,7 +69,7 @@ internal static class AnchorFit
                 if (!(d > 0) || !double.IsFinite(d)) continue;
                 var (rxOffset, absorption) = receiver(r.RxId);
                 // raw = L − rxOffset − 10·a·log10(d), so each reading implies L; the spread of those is the error.
-                offsets.Add(r.RawRssi + rxOffset + 10 * absorption * Math.Log10(d));
+                offsets.Add(r.RawRssi + rxOffset + 10 * absorption * Math.Log10(d) - (gain?.Invoke(r, anchor.Location) ?? 0));
             }
             if (offsets.Count < MinReceivers) continue;
             var level = offsets.Average();

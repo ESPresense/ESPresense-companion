@@ -27,6 +27,7 @@ public class Node(string id, NodeSourceType sourceType)
 
     /// <summary>False when config.yaml keeps this node out of automatic calibration (<c>calibrate: false</c>).</summary>
     public bool Calibrate { get; private set; } = true;
+    public ConfigAntenna? AntennaProfile { get; private set; }
 
     [JsonConverter(typeof(NodeToNodeConverter))]
     public ConcurrentDictionary<string, NodeToNode> Nodes { get; } = new(comparer: StringComparer.OrdinalIgnoreCase);
@@ -63,6 +64,7 @@ public class Node(string id, NodeSourceType sourceType)
         else Location = new Point3D(point[0], point[1], point[2]);
         Stationary = cn.Stationary;
         Calibrate = cn.Calibrate;
+        AntennaProfile = c.ResolveAntenna(cn.Antenna)?.Clone();
         SourceType = NodeSourceType.Config;
     }
 

@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
+using MQTTnet;
 using ESPresense.Models;
 using ESPresense.Utils;
 
@@ -21,6 +23,21 @@ namespace ESPresense.Services
         }
 
         private readonly ConcurrentDictionary<string, NodeSettings> _storeById = new();
+
+        private sealed record Orientation(double? Azimuth, double? Elevation);
+        private static string OrientationTopic(string id) => MqttTopics.CompanionAntenna(id);
+
+        private void ApplyOrientation(string id, Orientation value)
+        {
+            _storeById.AddOrUpdate(id, _ => Update(new NodeSettings(id)), (_, ns) => Update(ns));
+            NodeSettings Update(NodeSettings current)
+            {
+                var copy = current.Clone();
+                copy.Calibration.Azimuth = value.Azimuth;
+                copy.Calibration.Elevation = value.Elevation;
+                return copy;
+            }
+        }
 
         public virtual NodeSettings Get(string id)
         {
@@ -66,6 +83,8 @@ namespace ESPresense.Services
         {
             var retain = id == "*";
             var old = Get(id).Calibration;
+            await mqtt.EnqueueAsync(OrientationTopic(id), null, true);
+            ApplyOrientation(id, new(null, null));
             await mqtt.UpdateSetting(logger, id, "absorption", "", retain, old.Absorption?.ToString());
             await PublishRxOffset(id, retain, old, null, reset: true);
             await mqtt.UpdateSetting(logger, id, "tx_ref_rssi", "", retain, old.TxRefRssi?.ToString());
@@ -132,6 +151,12 @@ namespace ESPresense.Services
             if (ds.Calibration.RxRefRssi != null && ds.Calibration.RxRefRssi != old.Calibration.RxRefRssi)
                 await mqtt.UpdateSetting(logger, id, "ref_rssi", ds.Calibration.RxRefRssi, retain, old.Calibration.RxRefRssi);
 
+            if (ds.Calibration.Azimuth != null || ds.Calibration.Elevation != null)
+            {
+                var orientation = new Orientation(ds.Calibration.Azimuth ?? old.Calibration.Azimuth, ds.Calibration.Elevation ?? old.Calibration.Elevation);
+                await mqtt.EnqueueAsync(OrientationTopic(id), JsonSerializer.Serialize(orientation), true);
+            }
+
             // Optimistically apply the requested values to the in-memory cache so a Get() right after
             // Set() reflects them instead of being stale until the broker echoes each setting back.
             // Merge against the latest entry to preserve unrelated updates received while publishing.
@@ -168,6 +193,8 @@ namespace ESPresense.Services
             merged.Filtering.SkipMs = incoming.Filtering.SkipMs ?? merged.Filtering.SkipMs;
 
             // 0 is published as "0" (ESPresense-companion#1765) and echoes back as 0, so it is cached as is.
+            merged.Calibration.Azimuth = incoming.Calibration.Azimuth ?? merged.Calibration.Azimuth;
+            merged.Calibration.Elevation = incoming.Calibration.Elevation ?? merged.Calibration.Elevation;
             merged.Calibration.Absorption = incoming.Calibration.Absorption ?? merged.Calibration.Absorption;
             merged.Calibration.RxOffsetRssi = incoming.Calibration.RxOffsetRssi ?? merged.Calibration.RxOffsetRssi;
             merged.Calibration.TxRefRssi = incoming.Calibration.TxRefRssi ?? merged.Calibration.TxRefRssi;
@@ -187,6 +214,19 @@ namespace ESPresense.Services
         /// <param name="stoppingToken">A token that signals the request to stop the service gracefully.</param>
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
+            mqtt.MqttMessageReceivedAsync += arg =>
+            {
+                var parts = arg.ApplicationMessage.Topic.Split('/');
+                if (parts is not ["espresense", "companion", "antenna", var id, "orientation"]) return Task.CompletedTask;
+                try
+                {
+                    var payload = arg.ApplicationMessage.ConvertPayloadToString();
+                    var value = string.IsNullOrEmpty(payload) ? new Orientation(null, null) : JsonSerializer.Deserialize<Orientation>(payload);
+                    if (value != null && (value.Azimuth == null || double.IsFinite(value.Azimuth.Value)) && (value.Elevation == null || double.IsFinite(value.Elevation.Value))) ApplyOrientation(id, value);
+                }
+                catch (JsonException) { logger.LogWarning("Ignoring malformed antenna orientation"); }
+                return Task.CompletedTask;
+            };
             mqtt.NodeSettingReceivedAsync += arg =>
             {
                 logger.LogDebug("Received {Setting} for {NodeId}: {Payload}", arg.Setting, arg.NodeId, arg.Payload);

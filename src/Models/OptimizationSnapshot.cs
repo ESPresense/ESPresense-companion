@@ -48,6 +48,7 @@ internal sealed class OptNodeIdComparer : IEqualityComparer<OptNode>
 
 public class OptNode
 {
+    public ConfigAntenna? Antenna { get; set; }
     public string Id { get; set; }
     public string? Name { get; set; }
     public Point3D Location { get; set; }

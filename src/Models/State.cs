@@ -25,9 +25,10 @@ public class State
     /// Subscribes to the provided ConfigLoader's ConfigChanged event and applies the current configuration if present;
     /// see <see cref="Apply"/>.
     /// </remarks>
-    public State(ConfigLoader cl, NodeTelemetryStore nts, ILoggerFactory loggerFactory)
+    public State(ConfigLoader cl, NodeTelemetryStore nts, ILoggerFactory loggerFactory, NodeSettingsStore? nodeSettings = null)
     {
         _loggerFactory = loggerFactory;
+        NodeSettings = nodeSettings;
         ScenarioFactory = new ScenarioFactory(this, nts, _loggerFactory);
         cl.ConfigChanged += (_, args) => Apply(args);
         if (cl.Config != null) Apply(cl.Config);
@@ -35,6 +36,7 @@ public class State
 
     /// <summary>The current config. Replaced only through <see cref="Apply"/>.</summary>
     public Config? Config { get; private set; }
+    internal NodeSettingsStore? NodeSettings { get; }
 
     /// <summary>
     /// Makes <paramref name="c"/> the current config: updates floors and nodes, rebuilds the tracking rules,
@@ -130,8 +132,8 @@ public class State
             {
                 // A node that moves (stationary: false) has no fixed distance to fit, as a receiver or a transmitter.
                 if (meas.Rx == null || !txNode.Stationary || !meas.Rx.Stationary || excluded.Contains(txId) || excluded.Contains(rxId)) continue;
-                var tx = nodes.GetOrAdd(txId, a => new OptNode { Id = txId, Name = txNode.Name, Location = txNode.Location });
-                var rx = nodes.GetOrAdd(rxId, a => new OptNode { Id = rxId, Name = meas.Rx.Name, Location = meas.Rx.Location });
+                var tx = nodes.GetOrAdd(txId, a => new OptNode { Id = txId, Name = txNode.Name, Location = txNode.Location, Antenna = txNode.AntennaProfile?.Clone() });
+                var rx = nodes.GetOrAdd(rxId, a => new OptNode { Id = rxId, Name = meas.Rx.Name, Location = meas.Rx.Location, Antenna = meas.Rx.AntennaProfile?.Clone() });
                 tx.Location = txNode.Location;
                 rx.Location = meas.Rx.Location;
                 if (meas.Current)
@@ -172,7 +174,7 @@ public class State
                                                                        && dn.RefRssi != 0 && double.IsFinite(dn.RefRssi)))
             {
                 var rxNode = deviceNode.Node!;
-                var optRx = nodes.GetOrAdd(rxNode.Id, _ => new OptNode { Id = rxNode.Id, Name = rxNode.Name, Location = rxNode.Location });
+                var optRx = nodes.GetOrAdd(rxNode.Id, _ => new OptNode { Id = rxNode.Id, Name = rxNode.Name, Location = rxNode.Location, Antenna = rxNode.AntennaProfile?.Clone() });
                 optRx.Location = rxNode.Location;
                 optRx.Name = rxNode.Name;
 

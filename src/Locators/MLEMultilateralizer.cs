@@ -21,7 +21,7 @@ public class MLEMultilateralizer : BaseMultilateralizer
         _weighting = WeightingFactory.Create(state.Config?.Locators?.Mle?.Weighting);
     }
 
-    public override bool Locate(Scenario scenario)
+    protected override bool LocateCore(Scenario scenario)
     {
         double Error(IList<double> x, DeviceToNode dn)
         {

@@ -55,6 +55,7 @@ public class MqttTopicsTests
             "homeassistant/device_tracker/+/config",
             "espresense/companion/+/attributes",
             "espresense/companion/lease/+",
+            "espresense/companion/antenna/+/orientation",
         }));
     }
 

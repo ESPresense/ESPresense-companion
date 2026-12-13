@@ -279,7 +279,7 @@ public class BaseMultilateralizerTests
         {
         }
 
-        public override bool Locate(Scenario scenario)
+        protected override bool LocateCore(Scenario scenario)
         {
             return true;
         }

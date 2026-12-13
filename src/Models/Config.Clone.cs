@@ -24,6 +24,7 @@ namespace ESPresense.Models
                 History = History.Clone(),
                 Locators = Locators.Clone(),
                 Optimization = Optimization.Clone(),
+                Antennas = Antennas?.ToDictionary(p => p.Key, p => p.Value.Clone()),
                 Filtering = Filtering?.Clone()! // a null section stays null; consumers default it
             };
         }
@@ -282,7 +283,8 @@ namespace ESPresense.Models
                 Point = Point?.ToArray(),
                 Floors = Floors?.ToArray(),
                 Stationary = Stationary,
-                Calibrate = Calibrate
+                Calibrate = Calibrate,
+                Antenna = Antenna
             };
         }
     }

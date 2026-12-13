@@ -22,7 +22,7 @@ public class BfgsMultilateralizer : BaseMultilateralizer
         _weighting = WeightingFactory.Create(state.Config?.Locators?.Bfgs?.Weighting);
     }
 
-    public override bool Locate(Scenario scenario)
+    protected override bool LocateCore(Scenario scenario)
     {
         double Weight(int index, int total) => _weighting.Get(index, total);
         double Error(IList<double> x, DeviceToNode dn) => new Point3D(x[0], x[1], x[2]).DistanceTo(dn.Node!.Location) - dn.Distance;

@@ -57,6 +57,8 @@ public class OptimizationResults
                 Absorption = pair.Value.Absorption is { } absorption ? Math.Round(absorption, 2) : null,
                 RxOffsetRssi = pair.Value.RxOffsetRssi is { } rxOffsetRssi ? Math.Round(rxOffsetRssi) : null,
                 TxRefRssi = pair.Value.TxRefRssi is { } txRefRssi ? Math.Round(txRefRssi) : null,
+                Azimuth = AntennaGain.Azimuth(pair.Value.Azimuth),
+                Elevation = AntennaGain.Elevation(pair.Value.Elevation),
                 Error = pair.Value.Error
             })
     };
@@ -136,10 +138,11 @@ public class OptimizationResults
                 double txRefRssi = m.HeldTxRef ?? (deviceFrame ? null : txPv?.TxRefRssi) ?? tx.Calibration.TxRefRssi ?? DefaultTxRefRssi;
                 double pathLossExponent = rxPv?.Absorption ?? rx.Calibration.Absorption ?? DefaultAbsorption;
 
-                double predictedRssi = txRefRssi - 10 * pathLossExponent * Math.Log10(mapDistance);
+                double gain = AntennaGain.Db(m.Rx.Antenna, rxPv?.Azimuth ?? rx.Calibration.Azimuth, rxPv?.Elevation ?? rx.Calibration.Elevation, m.Rx.Location, m.Tx.Location);
+                double predictedRssi = txRefRssi + gain - 10 * pathLossExponent * Math.Log10(mapDistance);
                 double measuredRssi = m.GetAdjustedRssi(rxOffsetRssi);
 
-                yield return new PredictedMeasure(m, predictedRssi, measuredRssi, mapDistance, txRefRssi, pathLossExponent);
+                yield return new PredictedMeasure(m, predictedRssi, measuredRssi, mapDistance, txRefRssi + gain, pathLossExponent);
             }
         }
     }

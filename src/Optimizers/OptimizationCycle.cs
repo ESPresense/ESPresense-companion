@@ -1,4 +1,5 @@
 using ESPresense.Models;
+using ESPresense.Utils;
 
 namespace ESPresense.Optimizers;
 
@@ -97,6 +98,11 @@ internal static class OptimizationCycle
             results.Nodes.TryGetValue(id, out var pv);
             var cal = Frozen(id).Calibration;
             return (pv?.RxOffsetRssi ?? cal.RxOffsetRssi ?? 0, pv?.Absorption ?? cal.Absorption ?? 2.7);
+        }, (r, location) =>
+        {
+            results.Nodes.TryGetValue(r.RxId, out var pv);
+            var cal = Frozen(r.RxId).Calibration;
+            return AntennaGain.Db(r.Antenna, pv?.Azimuth ?? cal.Azimuth, pv?.Elevation ?? cal.Elevation, r.RxLocation, location);
         });
 
         var baselineResults = new OptimizationResults();

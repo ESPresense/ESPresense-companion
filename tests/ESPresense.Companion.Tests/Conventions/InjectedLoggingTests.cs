@@ -85,7 +85,7 @@ public class ConstructedLoggingTests
     private sealed class FailingLocator(Device device, Floor floor, State state, ILogger? logger = null)
         : BaseMultilateralizer(device, floor, state, logger)
     {
-        public override bool Locate(Scenario scenario) =>
+        protected override bool LocateCore(Scenario scenario) =>
             HandleLocatorException(new InvalidOperationException("boom"), scenario, new MathNet.Spatial.Euclidean.Point3D()) > 0;
     }
 
