@@ -97,17 +97,18 @@ internal sealed class MqttFloorPlanPublisher(Func<Config?> readConfig, ILogger l
         try
         {
             var config = readConfig();
-            if (config == null || config.Mqtt?.PublishMap is not bool enabled || MqttReadOnly.IsReadOnly(config.Mqtt))
+            if (config?.Mqtt == null || MqttReadOnly.IsReadOnly(config.Mqtt))
                 return true;
 
-            var (manifest, floors) = enabled ? Build(config) : (null, new Dictionary<string, string>(StringComparer.Ordinal));
+            var (manifest, floors) = config.Map?.Publish == false
+                ? (null, new Dictionary<string, string>(StringComparer.Ordinal))
+                : Build(config);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(TimeSpan.FromSeconds(5));
             var token = deadline.Token;
 
             if (_needsReconciliation)
             {
-                // Also run on the first explicit enable or disable after an unconfigured start.
                 var retained = await MqttRetainedTopics.ReadAsync(client, MqttTopics.CompanionMapFloors, RetainedReadWindow, token)
                     .ConfigureAwait(false);
                 foreach (var topic in retained) _publishedFloors.TryAdd(topic, null);

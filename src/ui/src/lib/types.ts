@@ -64,6 +64,7 @@ export interface Device {
 }
 
 export interface MapConfig {
+	publish?: boolean;
 	flipX: boolean;
 	flipY: boolean;
 	wallThickness: number;

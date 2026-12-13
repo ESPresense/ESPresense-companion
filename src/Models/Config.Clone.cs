@@ -128,6 +128,7 @@ namespace ESPresense.Models
         {
             return new ConfigMap
             {
+                Publish = Publish,
                 FlipX = FlipX,
                 FlipY = FlipY,
                 WallThickness = WallThickness,
@@ -226,8 +227,7 @@ namespace ESPresense.Models
                 Password = Password,
                 ClientId = ClientId,
                 DiscoveryTopic = DiscoveryTopic,
-                ReadOnly = ReadOnly,
-                PublishMap = PublishMap
+                ReadOnly = ReadOnly
             };
         }
     }

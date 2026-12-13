@@ -12,7 +12,7 @@ public class MqttFloorPlanPublisherTests
 {
     private static Config Setup() => new()
     {
-        Mqtt = new ConfigMqtt { Host = "broker.test", PublishMap = true },
+        Mqtt = new ConfigMqtt { Host = "broker.test" },
         Floors = [
             new ConfigFloor {
                 Id = "ground", Name = "Ground & first", Bounds = [[0, 0, 0], [4, 10, 2]],
@@ -66,7 +66,7 @@ public class MqttFloorPlanPublisherTests
     }
 
     [Test]
-    public async Task PublishesRetainedOnConnectAndReloadAndClearsWhenDisabled()
+    public async Task PublishesRetainedByDefaultOnConnectAndReloadAndClearsWhenDisabled()
     {
         var config = Setup();
         var publisher = Publisher(config);
@@ -93,7 +93,7 @@ public class MqttFloorPlanPublisherTests
 
         config.Floors = [config.Floors[0]];
         await connection.RefreshFloorPlanAsync();
-        config.Mqtt.PublishMap = false;
+        config.Map.Publish = false;
         await connection.RefreshFloorPlanAsync();
         Assert.That(client.Published.TakeLast(4).Select(message => (message.Topic, message.Payload == null)), Is.EqualTo(new[]
         {
@@ -102,12 +102,11 @@ public class MqttFloorPlanPublisherTests
         Assert.That(client.ConnectCalls, Is.EqualTo(1));
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task ClearsFloorTopicsLeftByAnEarlierInstanceWhenPublishingIsDisabled(bool disableAfterConnect)
+    [Test]
+    public async Task ClearsFloorTopicsLeftByAnEarlierInstanceWhenPublishingIsDisabled()
     {
         var config = Setup();
-        config.Mqtt.PublishMap = disableAfterConnect ? null : false;
+        config.Map.Publish = false;
         var publisher = Publisher(config);
         var client = new FakeMqttClient();
         var oldFloorTopic = MqttTopics.CompanionMapFloor("removed");
@@ -122,14 +121,6 @@ public class MqttFloorPlanPublisherTests
 
         await connection.GetClientAsync();
 
-        if (disableAfterConnect)
-        {
-            Assert.That(client.Subscribed, Does.Not.Contain(MqttTopics.CompanionMapFloors));
-            Assert.That(client.Published.Where(message => message.Payload == null), Is.Empty);
-            config.Mqtt.PublishMap = false;
-            connection.OnConfigChanged(config.Mqtt);
-            await connection.RefreshFloorPlanAsync();
-        }
         await connection.RefreshFloorPlanAsync();
         Assert.That(client.Subscribed.Count(topic => topic == "espresense/map/floor/+"), Is.EqualTo(1));
         Assert.That(client.Published.Where(message => message.Payload == null), Is.EqualTo(new[]
@@ -163,7 +154,7 @@ public class MqttFloorPlanPublisherTests
         {
             await publishStarted.Task.WaitAsync(timeout);
             if (disablePublishing)
-                config.Mqtt.PublishMap = false;
+                config.Map.Publish = false;
             else
                 config.Floors[0].Rooms![0].Points![0][0] = 0.5;
             connection.OnConfigChanged(config.Mqtt);
@@ -239,7 +230,7 @@ public class MqttFloorPlanPublisherTests
             () => client, NullLogger.Instance, Publisher(config));
         await connection.GetClientAsync();
 
-        config.Mqtt.PublishMap = false;
+        config.Map.Publish = false;
         await connection.RefreshFloorPlanAsync();
         await WaitForPublishedAsync(client, message => message.Topic == upstairs && message.Payload == null);
 
@@ -293,7 +284,7 @@ public class MqttFloorPlanPublisherTests
     public async Task RetriesRetainedDiscoveryWhenBrokerInitiallyDeniesSubscription()
     {
         var config = Setup();
-        config.Mqtt.PublishMap = false;
+        config.Map.Publish = false;
         var oldFloor = MqttTopics.CompanionMapFloor("removed");
         var denied = false;
         var client = new FakeMqttClient
@@ -343,11 +334,11 @@ public class MqttFloorPlanPublisherTests
 
     [TestCase(false)]
     [TestCase(true)]
-    public async Task SkipsMapPublishesWhenUnsetOrReadOnly(bool readOnly)
+    public async Task ReadOnlyLeavesRetainedMapsUntouched(bool publishMap)
     {
         var config = Setup();
-        config.Mqtt.ReadOnly = readOnly;
-        config.Mqtt.PublishMap = readOnly ? true : null;
+        config.Mqtt.ReadOnly = true;
+        config.Map.Publish = publishMap;
         var publisher = Publisher(config);
         var client = new FakeMqttClient();
         using var connection = new MqttConnection(() => Task.FromResult<(ConfigMqtt?, ConfigMqtt)>((config.Mqtt, config.Mqtt)),
@@ -356,6 +347,7 @@ public class MqttFloorPlanPublisherTests
         await connection.GetClientAsync();
         await connection.RefreshFloorPlanAsync();
 
-        Assert.That(client.Published.Select(message => message.Topic), Does.Not.Contain(MqttTopics.CompanionMap));
+        Assert.That(client.Subscribed, Does.Not.Contain(MqttTopics.CompanionMapFloors));
+        Assert.That(client.Published.Any(message => message.Topic.StartsWith("espresense/map/")), Is.False);
     }
 }

@@ -12,7 +12,6 @@ mqtt:
   read_only: false  # true = subscribe only, never publish; every publish is logged instead (default: false).
                     # Deprecated: a client_id containing "read" also enables read-only mode (with a startup
                     # warning); set this flag instead, the client_id heuristic will be removed.
-  # publish_map: true  # Publish retained SVGs under espresense/map/floor/ and the index at espresense/map/config. Set false to clear the retained map.
   discovery_topic: homeassistant  # Home Assistant MQTT discovery topic prefix (default: homeassistant)
 
 # This gets added to the x,y,z to derive a gps location
@@ -24,6 +23,7 @@ gps:
   report: false # Include GPS latitude/longitude when reporting to Home Assistant
 
 map:
+  # publish: false  # Floor plans are published under espresense/map/ by default. Set false to clear them.
   flip_x: false        # Set to true to flip X coordinates (default: false)
   flip_y: true         # Set to true to use bottom-left origin, false for top-left origin (default: true)
   # Walls, on the 2D map and in the 3D view

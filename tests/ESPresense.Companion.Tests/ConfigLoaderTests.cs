@@ -83,6 +83,19 @@ public class ConfigLoaderTests
         Assert.That(changes, Is.EqualTo(1));
     }
 
+    [TestCase("timeout: 45\n", true)]
+    [TestCase(ValidYaml + "map:\n  flip_x: true\n", true)]
+    [TestCase(ValidYaml + "map:\n  publish: false\n", false)]
+    public async Task FloorPlansPublishByDefaultUnlessDisabled(string yaml, bool expected)
+    {
+        await File.WriteAllTextAsync(_configPath, yaml);
+        using var loader = new ConfigLoader(_tempDir);
+        await loader.LoadAsync();
+
+        Assert.That(loader.Config!.Map.Publish, Is.EqualTo(expected));
+        Assert.That(loader.Config.Map.Clone().Publish, Is.EqualTo(expected));
+    }
+
     [Test]
     public async Task StartAsync_LoadsConfigBeforeReturning()
     {

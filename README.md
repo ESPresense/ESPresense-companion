@@ -43,9 +43,9 @@ the summary metrics count only the rest.
 
 ## MQTT floor-plan images
 
-To let MQTT clients such as [Surveyor](https://github.com/ESPresense/surveyor)
-display the floor plan, add `publish_map: true` to your existing `mqtt:`
-section in `config.yaml`. Each floor is published as a retained message on
+By default, Companion publishes floor plans for MQTT clients such as
+[Surveyor](https://github.com/ESPresense/surveyor). Anyone with read access
+to these topics can see the layout and room names. Each floor is retained at
 `espresense/map/floor/<floor-id>`. The floor ID is percent-encoded
 as a single MQTT topic segment. A retained index at
 `espresense/map/config` lists the current floor IDs and their
@@ -63,8 +63,8 @@ that names the same floor revision.
 
 Companion refreshes the changed images and their index as the floor plan
 changes. It retries incomplete publishes while the broker session is active.
-Set `publish_map: false` to clear the retained index and floor
-images. Companion uses its broker read access to `espresense/map/floor/+`
+Set `publish: false` under `map:` in `config.yaml` to stop publishing and clear
+the retained index and floor images. Companion uses its broker read access to `espresense/map/floor/+`
 to discover stale floor topics on startup. A read-only instance leaves the
 retained maps alone. Device estimates continue on their existing topics.
 
