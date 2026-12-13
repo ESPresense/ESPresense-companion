@@ -68,7 +68,7 @@ public class OptimizerDebugServiceTests
             foreach (var rx in nodes.Values.Where(r => r != tx))
             {
                 var d = tx.Location.DistanceTo(rx.Location);
-                os.Measures.Add(new Measure { Tx = tx, Rx = rx, Rssi = -59 - 10 * absorption * Math.Log10(d), RssiRxAdj = 0, RefRssi = -59, Distance = d });
+                os.Measures.Add(new Measure { Tx = tx, Rx = rx, Rssi = -59 - 10 * absorption * Math.Log10(d), RssiRxOffset = 0, RefRssi = -59, Distance = d });
             }
         return os;
     }
@@ -107,7 +107,7 @@ public class OptimizerDebugServiceTests
         }
     }
 
-    /// <summary>The right absorption plus a txRef/rxAdj shift that cancels node-to-node: what the device-frame gate is for.</summary>
+    /// <summary>The right absorption plus a txRef/rxOffset shift that cancels node-to-node: what the device-frame gate is for.</summary>
     private sealed class GaugeShifted : IOptimizer
     {
         public string Name => "GaugeShifted";
@@ -115,7 +115,7 @@ public class OptimizerDebugServiceTests
         public OptimizationResults Optimize(OptimizationSnapshot os, Dictionary<string, NodeSettings> existingSettings)
         {
             var results = new OptimizationResults();
-            foreach (var (id, _) in Nodes) results.Nodes[id] = new ProposedValues { Absorption = 3.0, RxAdjRssi = -10, TxRefRssi = -49 };
+            foreach (var (id, _) in Nodes) results.Nodes[id] = new ProposedValues { Absorption = 3.0, RxOffsetRssi = 10, TxRefRssi = -49 };
             return results;
         }
     }
@@ -149,7 +149,7 @@ public class OptimizerDebugServiceTests
         Assert.That(gauge.Gates.DeviceFrame, Is.Not.Null);
         Assert.That(gauge.Gates.DeviceFrame!.Passed, Is.False);
         Assert.That(gauge.Gates.DeviceFrame.Composite, Is.LessThanOrEqualTo(report.Baseline.Composite));
-        Assert.That(gauge.Nodes["node-a"], Is.EqualTo(new OptimizerNodeProposal(3.0, -10, -49, null)));
+        Assert.That(gauge.Nodes["node-a"], Is.EqualTo(new OptimizerNodeProposal(3.0, 10, -49, null)));
 
         var fixedAbs = report.Proposals.Single(p => p.Optimizer == "Fixed");
         Assert.That(fixedAbs.Decision, Is.EqualTo(OptimizerGateDecision.Selected));
@@ -354,8 +354,8 @@ public class OptimizerDebugServiceTests
             Timestamp = start.AddMinutes(i),
             Measures =
             {
-                // rxAdj changed between snapshots, as it does when a live cycle applies mid-window.
-                new Measure { Tx = anchor, Rx = rx, Rssi = -60 - i, RssiRxAdj = i < 2 ? 0 : 3, RefRssi = -59, RssiVar = 1, Distance = 2.5 }
+                // rxOffset changed between snapshots, as it does when a live cycle applies mid-window.
+                new Measure { Tx = anchor, Rx = rx, Rssi = -60 - i, RssiRxOffset = i < 2 ? 0 : 3, RefRssi = -59, RssiVar = 1, Distance = 2.5 }
             }
         }));
 
@@ -373,7 +373,7 @@ public class OptimizerDebugServiceTests
         Assert.That(cell.Samples, Is.EqualTo(3));
         Assert.That(cell.Rssi, Is.EqualTo(-61));
         Assert.That(cell.RssiSd, Is.EqualTo(1));
-        Assert.That(cell.RxAdj, Is.EqualTo(new double?[] { 0, 3 }));
+        Assert.That(cell.RxOffset, Is.EqualTo(new double?[] { 0, 3 }));
         Assert.That(cell.MapDistance, Is.EqualTo(2));
         Assert.That(cell.Distance, Is.EqualTo(2.5));
         Assert.That(_service.GetMeasures("node-b").Cells, Is.Empty);

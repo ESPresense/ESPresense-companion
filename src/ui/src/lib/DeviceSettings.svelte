@@ -46,6 +46,11 @@
 					<input class="input" type="number" step="0.01" placeholder="e.g., 0.75" bind:value={settings.z} />
 				</label>
 			</div>
+			<label class="label inline-flex items-center space-x-2">
+				<input type="checkbox" class="checkbox" checked={settings.calibrate !== false} onchange={(event) => (settings.calibrate = event.currentTarget.checked ? null : false)} />
+				<span class="text-surface-800-200">Use for calibration</span>
+			</label>
+			<p class="text-xs text-surface-600-400">Turn off for a device whose signal can't be trusted, such as one inside a metal enclosure. It stays anchored.</p>
 		{/if}
 	</div>
 {:else}

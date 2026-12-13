@@ -14,13 +14,16 @@ public class CalibrationService(State state, NodeSettingsStore nsd)
 
     /// <summary>
     /// Builds the full matrix: every current node-to-node pair, then every anchored device as a transmitter
-    /// to the located nodes that currently hear it. R and RMSE compare map distance with measured distance
-    /// over every pair where both are positive; the best-seen values are recorded once there are enough pairs.
+    /// to the located nodes that currently hear it. R and RMSE score included pairs with positive distances;
+    /// excluded links remain in the matrix for diagnosis. Best values are recorded once there are enough pairs.
     /// </summary>
     public Calibration Calculate()
     {
         var c = new Calibration();
         c.OptimizerState = state.OptimizerState;
+        var excluded = state.CalibrationExcluded();
+        foreach (var node in state.Nodes.Values.Where(n => excluded.Contains(n.Id))) c.Excluded.Add(node.Name ?? node.Id);
+        foreach (var device in state.Devices.Values.Where(d => excluded.Contains(d.Id))) c.Excluded.Add(device.Name ?? device.Id);
 
         var mapDistances = new List<double>();
         var actualDistances = new List<double>();
@@ -40,10 +43,10 @@ public class CalibrationService(State state, NodeSettingsStore nsd)
             {
                 var rxNs = Settings(rxId);
                 Put(txM, rx.Rx?.Name ?? rxId, new CalibrationCell(
-                    txNs.Calibration.TxRefRssi, rxNs.Calibration.RxAdjRssi, rxNs.Calibration.Absorption,
+                    txNs.Calibration.TxRefRssi, rxNs.Calibration.RxOffsetRssi, rxNs.Calibration.Absorption,
                     rx.MapDistance, rx.Distance, rx.Rssi, rx.DistVar));
 
-                if (rx.MapDistance > 0 && rx.Distance > 0)
+                if (!excluded.Contains(txId) && !excluded.Contains(rxId) && rx.MapDistance > 0 && rx.Distance > 0)
                 {
                     mapDistances.Add(rx.MapDistance);
                     actualDistances.Add(rx.Distance);
@@ -68,10 +71,10 @@ public class CalibrationService(State state, NodeSettingsStore nsd)
 
                 // Anchored devices don't have tx calibration settings, but receivers still have their settings
                 Put(txM, rxNode.Name ?? rxNode.Id, new CalibrationCell(
-                    null, rxNs.Calibration.RxAdjRssi, rxNs.Calibration.Absorption,
+                    null, rxNs.Calibration.RxOffsetRssi, rxNs.Calibration.Absorption,
                     mapDistance, deviceNode.Distance, deviceNode.Rssi, deviceNode.DistVar));
 
-                if (mapDistance > 0 && deviceNode.Distance > 0)
+                if (!excluded.Contains(device.Id) && !excluded.Contains(rxId) && mapDistance > 0 && deviceNode.Distance > 0)
                 {
                     mapDistances.Add(mapDistance);
                     actualDistances.Add(deviceNode.Distance);

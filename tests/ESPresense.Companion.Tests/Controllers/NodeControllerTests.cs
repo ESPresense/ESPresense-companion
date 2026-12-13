@@ -15,14 +15,15 @@ public class NodeControllerTests
         var mqtt = new Mock<IMqttCoordinator>();
         var nodeSettingsStore = new NodeSettingsStore(mqtt.Object, Mock.Of<ILogger<NodeSettingsStore>>());
         var nodeTelemetryStore = new NodeTelemetryStore(mqtt.Object);
-        var state = new State(new Mock<ConfigLoader>("test-config-dir").Object, nodeTelemetryStore);
+        var config = new Mock<ConfigLoader>("test-config-dir").Object;
+        var state = new State(config, nodeTelemetryStore);
         var firmwareUpdateJobs = new FirmwareUpdateJobService(
             nodeSettingsStore,
             nodeTelemetryStore,
             new HttpClient(),
             Mock.Of<ILogger<FirmwareUpdateJobService>>());
 
-        var sut = new NodeController(nodeSettingsStore, nodeTelemetryStore, state, firmwareUpdateJobs, Microsoft.Extensions.Logging.Abstractions.NullLogger<NodeController>.Instance);
+        var sut = new NodeController(nodeSettingsStore, nodeTelemetryStore, state, config, firmwareUpdateJobs, Microsoft.Extensions.Logging.Abstractions.NullLogger<NodeController>.Instance);
 
         var result = await sut.Update("node-1", new NodeController.NodeUpdate { Url = "https://example.com/firmware.bin" });
 
@@ -39,14 +40,15 @@ public class NodeControllerTests
 
         var nodeSettingsStore = new NodeSettingsStore(mqtt.Object, Mock.Of<ILogger<NodeSettingsStore>>());
         var nodeTelemetryStore = new NodeTelemetryStore(mqtt.Object);
-        var state = new State(new Mock<ConfigLoader>("test-config-dir").Object, nodeTelemetryStore);
+        var config = new Mock<ConfigLoader>("test-config-dir").Object;
+        var state = new State(config, nodeTelemetryStore);
         var firmwareUpdateJobs = new FirmwareUpdateJobService(
             nodeSettingsStore,
             nodeTelemetryStore,
             new HttpClient(),
             Mock.Of<ILogger<FirmwareUpdateJobService>>());
 
-        var sut = new NodeController(nodeSettingsStore, nodeTelemetryStore, state, firmwareUpdateJobs, Microsoft.Extensions.Logging.Abstractions.NullLogger<NodeController>.Instance);
+        var sut = new NodeController(nodeSettingsStore, nodeTelemetryStore, state, config, firmwareUpdateJobs, Microsoft.Extensions.Logging.Abstractions.NullLogger<NodeController>.Instance);
 
         var result = await sut.Update("node-1", new NodeController.NodeUpdate
         {

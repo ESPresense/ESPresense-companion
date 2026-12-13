@@ -1,14 +1,61 @@
 # Building
 
-Git Clone, open the folder in VSCode and install dependencies when prompted. You will need to install the .NET SDK 8.0 and Node.js 22. Install pnpm globally using `npm install -g pnpm`, run `pnpm install` in `src/ui` once (the Debug build does not do this for you), then type into the terminal:
+Install the .NET 8 SDK, Node.js 22, and pnpm (`npm install -g pnpm`). From the repository root, install the UI dependencies once and start the app with hot reload.
 
-`dotnet watch --project src`
+```bash
+pnpm -C src/ui install
+./watch
+```
 
-Browse to [http://localhost:5279/]
+Open [localhost:5279](http://localhost:5279/). The backend starts Vite and redirects the browser to port 44490. Vite proxies `/api` and `/ws` to the backend. In production, ASP.NET Core serves the compiled UI directly.
 
-While developing you use vite as your webserver and it proxies /api and /ws to the dotnet webserver.
+Use `dotnet run --project src` to run without hot reload. Bare `dotnet watch` can override the SPA proxy startup settings and leave the UI returning 404. The `./watch` wrapper disables .NET browser refresh so Vite can handle it.
 
-On deployment it's the opposite, the dotnet server runs and serves up precompiled html and js files.
+## Build and test
+
+```bash
+dotnet build
+dotnet test
+pnpm -C src/ui build
+pnpm -C src/ui check
+pnpm -C src/ui lint
+pnpm -C src/ui test:unit --run
+# On first setup and after Playwright upgrades
+pnpm -C src/ui exec playwright install --with-deps
+pnpm -C src/ui test
+```
+
+## Companion preview: a UI branch against a running companion
+To try a UI change on real data without building an image or running the backend, point the Vite dev server at a running companion (for example the Home Assistant add-on on port 8267):
+
+```bash
+cd src/ui
+COMPANION_URL=http://companion.local:8267 DEV_ALLOWED_HOSTS=dev.local pnpm start
+```
+
+Replace `companion.local` with the companion’s hostname. For a custom preview URL such as `http://dev.local:44490/`, include the hostname (`dev.local`) in `DEV_ALLOWED_HOSTS` even when browsing on the development machine. For `http://localhost:44490/`, you can omit `DEV_ALLOWED_HOSTS`.
+
+Vite proxies `/api` and `/ws` to the running companion. Changes to node settings, calibration resets, and restarts affect the live system. Stop the dev server when done.
+
+## Alpha: run a PR's image on a Home Assistant install
+
+For automatic deployment, install `scripts/alpha-forced-command` and `scripts/alpha-remote` side by side on the Home Assistant host. Configure Crow’s SSH key to run the forced command as described in [the script](scripts/alpha-forced-command). Update the installed copies when either script changes. Crow sends only the image tag over SSH.
+
+Configure the Crow secrets `alpha_ssh_config`, `alpha_ssh_key`, and `alpha_known_hosts` as described in [the alpha workflow](.crow/alpha.yaml). The SSH config needs a `Host alpha` entry that uses `~/.ssh/alpha` as its key.
+
+Apply the `alpha` label to a PR from this repository that includes `.crow/alpha.yaml`. GitHub requests a deployment on each push while the label remains. Crow waits for the image, then the host swaps the add-on image and restarts the add-on. Check the deployment status in the PR timeline to confirm the swap. The `Alpha / request` check only confirms the request.
+
+For a manual test, install and authenticate the GitHub CLI (`gh`) and make sure `curl` and `ssh` are available locally. Run the commands from the repository root. The helper uses `gh pr view` to find the PR commit and `curl` to wait for its image. Use an SSH account with noninteractive access to `docker` and `ha` on the host. The local helper sends its copy of `scripts/alpha-remote` over SSH. Replace the host and PR number below and run the commands in the same shell.
+
+```bash
+export ALPHA_HOST=your-ha-host
+scripts/alpha 123
+scripts/alpha status
+# After testing, restore the released image
+scripts/alpha off
+```
+
+Remove the `alpha` label before restoring the release to prevent another deployment on the next push. The Supervisor still reports the release version during testing. The next add-on update also replaces the PR image.
 
 ## Release channels and image tags
 

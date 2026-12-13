@@ -53,8 +53,8 @@ public class PerNodeErrorTests
 
     /// <summary>
     /// Five nodes that hear each other both ways, with RSSI from the log-distance model (txRef -59,
-    /// absorption 3, rxAdj 0). Every link on <paramref name="badNode"/> is off by ±10 dB, alternating so
-    /// no rxAdj, txRef or absorption can explain it away.
+    /// absorption 3, rxOffset 0). Every link on <paramref name="badNode"/> is off by ±10 dB, alternating so
+    /// no rxOffset, txRef or absorption can explain it away.
     /// </summary>
     private static OptimizationSnapshot Mesh(string? badNode)
     {
@@ -80,7 +80,7 @@ public class PerNodeErrorTests
                 Rx = rx,
                 Tx = tx,
                 Rssi = -59 - 10 * 3.0 * Math.Log10(d) + offset,
-                RssiRxAdj = 0,
+                RssiRxOffset = 0,
                 RefRssi = -59,
                 Distance = d
             });

@@ -175,7 +175,7 @@ public class StateControllerAnchorTests
         device.Nodes["rx-node"] = deviceToNode;
         _state.Devices["anchored-device"] = device;
 
-        var nodeSettings = new NodeSettings { Calibration = new CalibrationSettings { RxAdjRssi = -10 } };
+        var nodeSettings = new NodeSettings { Calibration = new CalibrationSettings { RxOffsetRssi = -10 } };
         _mockNodeSettingsStore.Setup(x => x.Get("rx-node")).Returns(nodeSettings);
 
         // Act
@@ -189,7 +189,7 @@ public class StateControllerAnchorTests
         Assert.That(measurement.ContainsKey("tx_ref_rssi"), Is.False);
 
         // But receiver should still have its calibration settings
-        Assert.That(measurement["rx_adj_rssi"], Is.EqualTo(-10));
+        Assert.That(measurement["rx_offset_rssi"], Is.EqualTo(-10));
     }
 
     [Test]

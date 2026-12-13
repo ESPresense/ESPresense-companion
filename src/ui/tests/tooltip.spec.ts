@@ -47,7 +47,7 @@ test.describe('Tooltip', () => {
 						mapDistance: 4.567,
 						diff: 0.556,
 						percent: 0.122,
-						rx_adj_rssi: -10,
+						rx_offset_rssi: -10,
 						absorption: 0.1
 					}
 				}
@@ -105,7 +105,7 @@ test.describe('Tooltip', () => {
 						mapDistance: 4.5,
 						diff: 0.5,
 						percent: 0.111,
-						rx_adj_rssi: -10,
+						rx_offset_rssi: -10,
 						absorption: 0.1
 					}
 				}
@@ -270,7 +270,7 @@ test.describe('Tooltip', () => {
 						mapDistance: 5.0,
 						diff: 2.0,
 						percent: 0.4,
-						rx_adj_rssi: -10,
+						rx_offset_rssi: -10,
 						absorption: 0.1
 					}
 				}

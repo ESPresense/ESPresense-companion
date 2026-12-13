@@ -23,8 +23,9 @@
 			<input class="input" type="number" bind:value={settings.calibration.absorption} />
 		</label>
 		<label class="label">
-			<span class="text-surface-800-200">Rx Adj Rssi</span>
-			<input class="input" type="number" bind:value={settings.calibration.rxAdjRssi} />
+			<span class="text-surface-800-200">Receiver offset (dB)</span>
+			<input class="input" type="number" bind:value={settings.calibration.rxOffsetRssi} />
+			<span class="text-xs text-surface-600-400">Added to every RSSI reading this node receives. 0 is the default.</span>
 		</label>
 		<label class="label">
 			<span class="text-surface-800-200">Tx Ref Rssi</span>

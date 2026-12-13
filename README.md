@@ -19,6 +19,28 @@ A Home Assistant Add-on / Docker container that solves indoor positions using MQ
 3. [Node Setup](https://espresense.com/companion/configuration#node-placement)
 4. [Optimization Guide](https://espresense.com/companion/optimization)
 
+## Editing nodes
+
+**Nodes → Edit** (or **Add node**) edits a node's entry in `config.yaml`: id, name, position, floors,
+and whether it is stationary. Offline nodes can be deleted, which removes their entry. Saving rewrites
+the whole `nodes:` section, so comments inside it are not kept; the rest of the file is untouched.
+
+Turn off **Use for calibration** for a node whose radio can't be trusted. It keeps its position and
+still locates devices, but its links, as transmitter and as receiver, are left out of automatic
+calibration:
+
+```yaml
+nodes:
+  - name: Garage
+    point: [1, 17.3, 0.7]
+    calibrate: false
+```
+
+An anchored device has the same switch under **Anchored device** in its settings (for a sensor inside
+a metal enclosure, say); it stays anchored. Turning a node or device back on collects fresh readings
+rather than restoring the old ones. The calibration matrix still shows the excluded links, marked ⊘;
+the summary metrics count only the rest.
+
 ## Need Help?
 - Join our [Discord Community](https://discord.gg/jbqmn7V6n6)
 - Check the [Troubleshooting Guide](https://espresense.com/companion/troubleshooting)

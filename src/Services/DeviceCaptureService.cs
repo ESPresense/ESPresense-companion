@@ -75,7 +75,8 @@ public class DeviceCaptureService
             .Select(n => new CaptureNode(n.Id, n.Name, new[] { n.X ?? 0, n.Y ?? 0, n.Z ?? 0 }, n.Floors?.Select(f => f.Id ?? "").ToArray() ?? Array.Empty<string>()))
             .ToArray();
         var snap = session.Snapshot();
-        return new CaptureExport(1, deviceId, deviceName, snap.Status.started, snap.Status.ended, snap.Status.truncated, nodes, snap.Positions, snap.Messages);
+        // Version 2: messages carry rxOffset (added to the raw reading) where version 1 had the subtracted receiver value.
+        return new CaptureExport(2, deviceId, deviceName, snap.Status.started, snap.Status.ended, snap.Status.truncated, nodes, snap.Positions, snap.Messages);
     }
 
     /// <summary>
@@ -108,7 +109,7 @@ public class DeviceCaptureService
                     _truncated = true;
                     return false;
                 }
-                _entries.Add(new CaptureMessage(DateTime.UtcNow, nodeId, payload.Distance, payload.DistVar, payload.Rssi, payload.RssiRxAdj, payload.RssiVar, payload.RefRssi));
+                _entries.Add(new CaptureMessage(DateTime.UtcNow, nodeId, payload.Distance, payload.DistVar, payload.Rssi, payload.RssiRxOffset, payload.RssiVar, payload.RefRssi));
                 return true;
             }
         }
@@ -152,7 +153,7 @@ public readonly record struct CaptureStatus(string deviceId, bool active, int co
 
 public readonly record struct CapturePosition(DateTime t, double x, double y, double z, string? floor);
 
-public readonly record struct CaptureMessage(DateTime t, string node, double distance, double? distVar, double rssi, double? rxAdj, double? rssiVar, double refRssi);
+public readonly record struct CaptureMessage(DateTime t, string node, double distance, double? distVar, double rssi, double? rxOffset, double? rssiVar, double refRssi);
 
 public readonly record struct CaptureNode(string id, string? name, double[] point, string[] floors);
 

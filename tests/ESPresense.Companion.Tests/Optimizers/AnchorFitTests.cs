@@ -22,7 +22,7 @@ public class AnchorFitTests
 
     /// <summary>
     /// An anchor at <paramref name="at"/> with level <paramref name="level"/> as each receiver hears it in raw RSSI, exactly on
-    /// the model; <paramref name="rxGain"/> adds a receiver's own hardware offset (what its rxAdj should cancel).
+    /// the model; <paramref name="rxGain"/> adds a receiver's own hardware offset (what its rxOffset should cancel).
     /// </summary>
     private static AnchorReadings Anchor(string id, Point3D at, double level, Dictionary<string, double>? rxGain = null) =>
         new(id, at, Receivers.Select(r => new AnchorReading(r.Id, r.At,
@@ -45,12 +45,12 @@ public class AnchorFitTests
     [Test]
     public void OneReceiverOff_IsSeen_AndTheProposalThatFixesItWinsEveryAnchor()
     {
-        // rx-b hears 6 dB hot. The incumbent leaves its rxAdj at 0; the proposal sets it to 6, which cancels it.
+        // rx-b hears 6 dB hot. The incumbent leaves its rxOffset at 0; the proposal sets it to -6, which cancels it.
         var gain = new Dictionary<string, double> { ["rx-b"] = 6 };
         var anchors = new[] { Anchor("a1", new Point3D(2, 2, 0.3), -60, gain), Anchor("a2", new Point3D(4, 3, 0.3), -66, gain), Anchor("a3", new Point3D(1, 4, 0.3), -55, gain) };
 
         var incumbent = AnchorFit.Evaluate(anchors, Calibrated);
-        var proposal = AnchorFit.Evaluate(anchors, id => (id == "rx-b" ? 6 : 0, Absorption));
+        var proposal = AnchorFit.Evaluate(anchors, id => (id == "rx-b" ? -6 : 0, Absorption));
 
         Assert.That(incumbent.Values.All(v => v.Sse > 1), Is.True, "a 6 dB error on one receiver shows on every anchor it hears");
         Assert.That(proposal.Values.All(v => v.Sse < 1e-9), Is.True);
@@ -88,7 +88,7 @@ public class AnchorFitTests
     [Test]
     public void UniformShiftOfEveryReceiver_DoesNotChangeTheScore()
     {
-        // Moving every rxAdj by the same amount is the gauge: it changes every device's range, but not how the
+        // Moving every rxOffset by the same amount is the gauge: it changes every device's range, but not how the
         // receivers agree. That is the anchors' rssi@1m's job (the level they are held at), not this fit's.
         var gain = new Dictionary<string, double> { ["rx-c"] = -4 };
         var anchors = new[] { Anchor("a1", new Point3D(2, 2, 0.3), -60, gain), Anchor("a2", new Point3D(5, 1, 0.3), -62, gain) };
@@ -100,7 +100,7 @@ public class AnchorFitTests
     }
 
     [Test]
-    public void FromSnapshots_AveragesRawRssiPerReceiver_AndSkipsNodesThinAnchorsAndUnknownRxAdj()
+    public void FromSnapshots_AveragesRawRssiPerReceiver_AndSkipsNodesThinAnchorsAndUnknownRxOffset()
     {
         var anchor = new OptNode { Id = "anchor-1", Location = new Point3D(3, 2, 0.5), IsAnchor = true };
         var lonely = new OptNode { Id = "anchor-2", Location = new Point3D(1, 1, 0.5), IsAnchor = true };
@@ -109,12 +109,12 @@ public class AnchorFitTests
 
         var s1 = new OptimizationSnapshot();
         var s2 = new OptimizationSnapshot();
-        // Published rssi includes the receiver's rxAdj at the time: raw = rssi + rxAdj, so -70 with rxAdj 4 is raw -66.
-        s1.Measures.Add(new Measure { Tx = anchor, Rx = Rx(0), Rssi = -70, RssiRxAdj = 4 });
-        s2.Measures.Add(new Measure { Tx = anchor, Rx = Rx(0), Rssi = -68, RssiRxAdj = 0 }); // raw -68: a later rxAdj change
-        s1.Measures.Add(new Measure { Tx = anchor, Rx = Rx(1), Rssi = -75, RssiRxAdj = 0 });
-        s1.Measures.Add(new Measure { Tx = anchor, Rx = Rx(3), Rssi = -71 });                // rxAdj unknown: raw unknown, skipped
-        s1.Measures.Add(new Measure { Tx = anchor, Rx = Rx(2), Rssi = -72, RssiRxAdj = -2 });
+        // Published rssi includes the receiver's rxOffset at the time: raw = rssi - rxOffset, so -70 with rxOffset -4 is raw -66.
+        s1.Measures.Add(new Measure { Tx = anchor, Rx = Rx(0), Rssi = -70, RssiRxOffset = -4 });
+        s2.Measures.Add(new Measure { Tx = anchor, Rx = Rx(0), Rssi = -68, RssiRxOffset = 0 }); // raw -68: a later rxOffset change
+        s1.Measures.Add(new Measure { Tx = anchor, Rx = Rx(1), Rssi = -75, RssiRxOffset = 0 });
+        s1.Measures.Add(new Measure { Tx = anchor, Rx = Rx(3), Rssi = -71 });                // rxOffset unknown: raw unknown, skipped
+        s1.Measures.Add(new Measure { Tx = anchor, Rx = Rx(2), Rssi = -72, RssiRxOffset = 2 });
         s1.Measures.Add(new Measure { Tx = lonely, Rx = Rx(0), Rssi = -60 });                // heard by one receiver only
         s1.Measures.Add(new Measure { Tx = node, Rx = Rx(0), Rssi = -65 });                  // node-to-node: not an anchor
 
@@ -137,8 +137,8 @@ public class AnchorFitTests
         var s1 = new OptimizationSnapshot(); var s2 = new OptimizationSnapshot();
         for (var i = 0; i < 3; i++)
         {
-            s1.Measures.Add(new Measure { Tx = before, Rx = Rx(i), Rssi = -60 - i, RssiRxAdj = 0 });
-            s2.Measures.Add(new Measure { Tx = after, Rx = Rx(i), Rssi = -70 - i, RssiRxAdj = 0 });
+            s1.Measures.Add(new Measure { Tx = before, Rx = Rx(i), Rssi = -60 - i, RssiRxOffset = 0 });
+            s2.Measures.Add(new Measure { Tx = after, Rx = Rx(i), Rssi = -70 - i, RssiRxOffset = 0 });
         }
 
         var anchors = AnchorFit.FromSnapshots(new[] { s1, s2 });
@@ -157,8 +157,8 @@ public class AnchorFitTests
         var s1 = new OptimizationSnapshot(); var s2 = new OptimizationSnapshot();
         for (var i = 0; i < 3; i++)
         {
-            s1.Measures.Add(new Measure { Tx = here, Rx = Rx(i), Rssi = -60 - i, RssiRxAdj = 0 });
-            s2.Measures.Add(new Measure { Tx = there, Rx = Rx(i), Rssi = -70 - 3 * i, RssiRxAdj = 0 });
+            s1.Measures.Add(new Measure { Tx = here, Rx = Rx(i), Rssi = -60 - i, RssiRxOffset = 0 });
+            s2.Measures.Add(new Measure { Tx = there, Rx = Rx(i), Rssi = -70 - 3 * i, RssiRxOffset = 0 });
         }
 
         var anchors = AnchorFit.FromSnapshots(new[] { s1, s2 });
@@ -171,7 +171,7 @@ public class AnchorFitTests
     public void Cycle_ReportsTheAnchorFit_OfTheAnchorsInTheEvalSet()
     {
         // Node-to-node links that fit the incumbent exactly, plus one anchor heard 6 dB hot by rx-b. A proposal that only
-        // fixes rx-b's rxAdj is scored on the anchor. Report-only: the gate never reads it.
+        // fixes rx-b's rxOffset is scored on the anchor. Report-only: the gate never reads it.
         var nodes = Receivers.Select(r => new OptNode { Id = r.Id, Location = r.At }).ToList();
         var anchor = new OptNode { Id = "anchor-1", Location = new Point3D(2, 2, 0.5), IsAnchor = true };
         OptimizationSnapshot Snap(DateTime t)
@@ -179,9 +179,9 @@ public class AnchorFitTests
             var s = new OptimizationSnapshot { Timestamp = t };
             foreach (var tx in nodes)
                 foreach (var rx in nodes.Where(n => n != tx))
-                    s.Measures.Add(new Measure { Tx = tx, Rx = rx, RefRssi = -59, RssiRxAdj = 0, Rssi = -59 - 10 * 2.7 * Math.Log10(tx.Location.DistanceTo(rx.Location)) });
+                    s.Measures.Add(new Measure { Tx = tx, Rx = rx, RefRssi = -59, RssiRxOffset = 0, Rssi = -59 - 10 * 2.7 * Math.Log10(tx.Location.DistanceTo(rx.Location)) });
             foreach (var rx in nodes)
-                s.Measures.Add(new Measure { Tx = anchor, Rx = rx, RefRssi = -62, RssiRxAdj = 0,
+                s.Measures.Add(new Measure { Tx = anchor, Rx = rx, RefRssi = -62, RssiRxOffset = 0,
                     Rssi = -62 + (rx.Id == "rx-b" ? 6 : 0) - 10 * 2.7 * Math.Log10(anchor.Location.DistanceTo(rx.Location)) });
             return s;
         }
@@ -206,12 +206,12 @@ public class AnchorFitTests
         Assert.That(withoutAnchors.Report.Proposals.Single().Anchors, Is.Null);
     }
 
-    /// <summary>Raises rx-b's rxAdj to 6 dB (absorption 2.7, as the links were generated with); touches nothing else.</summary>
+    /// <summary>Lowers rx-b's rxOffset to -6 dB (absorption 2.7, as the links were generated with); touches nothing else.</summary>
     private sealed class FixRxB : IOptimizer
     {
         public string Name => "FixRxB";
 
         public OptimizationResults Optimize(OptimizationSnapshot os, Dictionary<string, NodeSettings> existingSettings)
-            => new() { Nodes = { ["rx-b"] = new ProposedValues { RxAdjRssi = 6, Absorption = 2.7 } } };
+            => new() { Nodes = { ["rx-b"] = new ProposedValues { RxOffsetRssi = -6, Absorption = 2.7 } } };
     }
 }
