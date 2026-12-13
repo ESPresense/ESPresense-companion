@@ -22,6 +22,9 @@ internal class OptimizationRunner : BackgroundService
     private string? _lastOptimizerMode;
     private double _previousBestCorr = double.NaN;
     private double _previousBestRmse = double.NaN;
+    private HashSet<string> _calibrationExclusions = new(StringComparer.OrdinalIgnoreCase);
+    private long _calibrationPolicyVersion;
+    private readonly object _exclusionsLock = new();
 
     /// <summary>The measurement history the optimizers train and validate on.</summary>
     internal OptimizationSnapshotStore Snapshots { get; } = new();
@@ -38,6 +41,8 @@ internal class OptimizationRunner : BackgroundService
 
         _cfg.ConfigChanged += (_, config) =>
         {
+            // State applies the config first (it subscribed first), so its nodes already carry the new flags.
+            SyncCalibrationExclusions();
             var optimizerMode = NormalizeMode(config?.Optimization?.Optimizer);
             lock (_optimizersLock)
             {
@@ -50,8 +55,35 @@ internal class OptimizationRunner : BackgroundService
         };
 
         var initialMode = NormalizeMode(_cfg.Config?.Optimization?.Optimizer);
+        _calibrationExclusions = _state.CalibrationExcluded();
+        Snapshots.Exclude(_calibrationExclusions);
         _optimizers = BuildOptimizers(initialMode);
         _lastOptimizerMode = initialMode;
+    }
+
+    /// <summary>
+    /// Brings the history in line with which nodes and devices are used for calibration now. A node's flag arrives
+    /// with a config reload and a device's with its settings over MQTT, so this runs on a reload and again before
+    /// every sample, cycle and dry run. When the set changed, the excluded links leave the history at once and
+    /// anything fitted on the old set is dropped.
+    /// </summary>
+    internal void SyncCalibrationExclusions()
+    {
+        var excluded = _state.CalibrationExcluded();
+        lock (_exclusionsLock)
+        {
+            if (_calibrationExclusions.SetEquals(excluded)) return;
+            _calibrationExclusions = excluded;
+            Interlocked.Increment(ref _calibrationPolicyVersion);
+            Snapshots.Exclude(excluded);
+            LastCycle = null;
+            _state.OptimizerState.TrainingSamples = 0;
+            _state.OptimizerState.ValidationSamples = 0;
+            _state.OptimizerState.BestR = null;
+            _state.OptimizerState.BestRMSE = null;
+            _state.OptimizerState.LastOutcome = "Calibration exclusions changed; excluded links were removed from the training history.";
+            UpdateSampleCounts();
+        }
     }
 
     /// <summary>The only optimizer mode, and what an unset <c>optimization.optimizer</c> means.</summary>
@@ -139,6 +171,7 @@ internal class OptimizationRunner : BackgroundService
                 {
                     optimization = _state.Config?.Optimization;
                     if (optimization is not { Enabled: true }) break;
+                    SyncCalibrationExclusions();
                     Snapshots.Take(_state);
                     UpdateSampleCounts();
 
@@ -281,21 +314,34 @@ internal class OptimizationRunner : BackgroundService
     /// Device frame: a proposal that moves txRef must also win with txRef held, because node-to-node data
     /// cannot tell "every transmitter k dB loud" from "every receiver k dB deaf" while every device, ranged
     /// with its own rssi@1m, can. Scoring in RSSI space is blind to that shift; the robot survey showed it
-    /// as rxAdj climbing cycle after cycle.
+    /// as rxOffset climbing cycle after cycle.
     ///
     /// Every snapshot: the proposal must beat the incumbent on each eval snapshot on its own, not just on
-    /// the aggregate. rxAdj and absorption trade off almost perfectly over the narrow band of distances
+    /// the aggregate. rxOffset and absorption trade off almost perfectly over the narrow band of distances
     /// one receiver sees, so on a home that has not changed, noise alone used to move settings by several
     /// dB every cycle along that ridge.
     ///
     /// Best of: proposals are all scored against the same incumbent and only the best is applied, rather
     /// than applied greedily in list order, which let an absorption-only proposal land on top of another
-    /// optimizer's rxAdj: a pair nobody fitted.
+    /// optimizer's rxOffset: a pair nobody fitted.
     /// </summary>
     internal async Task RunCycleAsync(OptimizationSnapshot os, IReadOnlyList<OptimizationSnapshot> oss, ConfigOptimization optimization, IList<IOptimizer> optimizers)
     {
+        SyncCalibrationExclusions();
+        var policyVersion = Volatile.Read(ref _calibrationPolicyVersion);
+        var excluded = _state.CalibrationExcluded();
+        bool PolicyUnchanged() => policyVersion == Volatile.Read(ref _calibrationPolicyVersion) &&
+                                  excluded.SetEquals(_state.CalibrationExcluded());
+
         // The decision is made without access to the store's writers; only the selected proposal is applied below.
-        var cycle = OptimizationCycle.Evaluate(os, oss, optimization, optimizers, _nsd.Get, dryRun: false, DateTime.UtcNow);
+        var cycle = OptimizationCycle.Evaluate(os, oss, optimization, optimizers, _nsd.Get, dryRun: false, DateTime.UtcNow, excluded);
+        if (!PolicyUnchanged())
+        {
+            var skipped = cycle.WithApplication(false, "Skipped applying: calibration exclusions changed while the proposal was being fitted.");
+            LastCycle = skipped;
+            _state.OptimizerState.LastOutcome = skipped.Report.Outcome;
+            return;
+        }
         LastCycle = cycle;
         var report = cycle.Report;
 
@@ -336,7 +382,14 @@ internal class OptimizationRunner : BackgroundService
         var written = 0;
         try
         {
-            await ApplyAsync(chosenResults, optimization, () => written++);
+            if (!await ApplyAsync(chosenResults, optimization, PolicyUnchanged, () => written++))
+            {
+                var stopped = cycle.WithApplication(false,
+                    $"Stopped applying: calibration exclusions changed; {written} of {chosenResults.Nodes.Count} nodes written.");
+                LastCycle = stopped;
+                _state.OptimizerState.LastOutcome = stopped.Report.Outcome;
+                return;
+            }
         }
         catch (Exception ex)
         {
@@ -353,21 +406,22 @@ internal class OptimizationRunner : BackgroundService
         _state.OptimizerState.LastOutcome = applied.Report.Outcome;
     }
 
-    private async Task ApplyAsync(OptimizationResults chosenResults, ConfigOptimization optimization, Action nodeWritten)
+    private async Task<bool> ApplyAsync(OptimizationResults chosenResults, ConfigOptimization optimization, Func<bool> canApply, Action nodeWritten)
     {
         foreach (var (id, result) in chosenResults.Nodes)
         {
-            _logger.LogInformation("Applied {NodeId,-20}: Absorption={Absorption:0.00}, RxAdj={RxAdj:00}, TxAdj={TxAdj:00}, Error={Error}",
-                id, result.Absorption, result.RxAdjRssi, result.TxRefRssi, result.Error);
+            if (!canApply()) return false;
+            _logger.LogInformation("Applied {NodeId,-20}: Absorption={Absorption:0.00}, RxOffset={RxOffset:00}, TxRef={TxRef:00}, Error={Error}",
+                id, result.Absorption, result.RxOffsetRssi, result.TxRefRssi, result.Error);
 
             var nodeSettings = _nsd.Get(id);
             if (result.Absorption != null) nodeSettings.Calibration.Absorption = result.Absorption;
-            if (result.RxAdjRssi != null) nodeSettings.Calibration.RxAdjRssi = (int?)Math.Round(result.RxAdjRssi.Value);
+            if (result.RxOffsetRssi != null) nodeSettings.Calibration.RxOffsetRssi = (int?)Math.Round(result.RxOffsetRssi.Value);
             if (result.TxRefRssi != null) nodeSettings.Calibration.TxRefRssi = (int?)Math.Round(result.TxRefRssi.Value);
 
             var atLimit = LimitsReached(
                 result.Absorption != null ? nodeSettings.Calibration.Absorption : null,
-                result.RxAdjRssi != null ? nodeSettings.Calibration.RxAdjRssi : null,
+                result.RxOffsetRssi != null ? nodeSettings.Calibration.RxOffsetRssi : null,
                 result.TxRefRssi != null ? nodeSettings.Calibration.TxRefRssi : null,
                 optimization);
             if (atLimit.Count > 0)
@@ -377,6 +431,7 @@ internal class OptimizationRunner : BackgroundService
             await _nsd.Set(id, nodeSettings);
             nodeWritten();
         }
+        return canApply();
     }
 
     private void LogDecision(OptimizerProposalReport p, double bestScore, IReadOnlyDictionary<string, NodeSettings> incumbent)
@@ -393,7 +448,7 @@ internal class OptimizationRunner : BackgroundService
                     p.Optimizer, composite, bestScore, corr, rmse);
                 break;
             case OptimizerGateDecision.DeviceFrame:
-                _logger.LogInformation("Optimizer {Optimizer,-24} rejected: better node-to-node (Composite={Composite:0.000}) but not with txRef held (Composite={DeviceComposite:0.000} <= Best={Best:0.000}); the gain is a txRef/rxAdj shift devices would see as range bias",
+                _logger.LogInformation("Optimizer {Optimizer,-24} rejected: better node-to-node (Composite={Composite:0.000}) but not with txRef held (Composite={DeviceComposite:0.000} <= Best={Best:0.000}); the gain is a txRef/rxOffset shift devices would see as range bias",
                     p.Optimizer, composite, p.Gates.DeviceFrame!.Composite, bestScore);
                 break;
             case OptimizerGateDecision.EverySnapshot:
@@ -469,42 +524,46 @@ internal class OptimizationRunner : BackgroundService
     /// <param name="optimizer">Run only the optimizer with this name (case-insensitive), or the configured set when null.</param>
     internal async Task<OptimizationCycleResult> DryRunAsync(string? optimizer, CancellationToken cancellationToken = default)
     {
-        var optimization = _state.Config?.Optimization ?? new ConfigOptimization();
-
-        IList<IOptimizer> optimizers;
-        if (string.IsNullOrWhiteSpace(optimizer))
-        {
-            optimizers = CreateOptimizers();
-        }
-        else
-        {
-            var match = CreateOptimizers().FirstOrDefault(o => string.Equals(o.Name, optimizer.Trim(), StringComparison.OrdinalIgnoreCase));
-            if (match == null)
-                throw new UnknownOptimizerException($"Unknown optimizer '{optimizer}'. Known: {string.Join(", ", KnownOptimizerNames)}.");
-            optimizers = new List<IOptimizer> { match };
-        }
-
-        var snapshots = Snapshots.ToArray();
-        if (!OptimizationDataSplit.TryCreate(snapshots, optimization.EffectiveValidationFraction, out var split) || split == null)
-            throw new OptimizerUnavailableException(
-                $"The history holds {snapshots.Length} snapshots; a cycle needs at least {OptimizationDataSplit.MinimumSnapshots} to split into training and validation." +
-                (WhyNoSampling() is { } why ? " " + why : ""));
-
-        var notes = new List<string>();
-        if (!optimization.Enabled)
-            notes.Add("Optimization is disabled (optimization.enabled): no live cycle runs, so nothing would be applied.");
-        if (!HasSufficientHistory(snapshots, optimization))
-            notes.Add($"The history spans less than {MinimumHistoryFraction:P0} of the {optimization.EffectiveTrainingWindowMins}-minute training window; a scheduled cycle would not run on it yet.");
-        if (string.IsNullOrWhiteSpace(optimizer) && ConfiguredMode != Mode)
-            notes.Add(RemovedModes.Contains(ConfiguredMode)
-                ? $"The configured optimizer mode '{ConfiguredMode}' has been removed, so {DefaultMode} runs."
-                : $"The configured optimizer mode '{ConfiguredMode}' is not {DefaultMode}, the only mode, so {DefaultMode} runs.");
-        var note = notes.Count > 0 ? string.Join(" ", notes) : null;
-
         await _dryRunGate.WaitAsync(cancellationToken);
         try
         {
-            var result = await Task.Run(() => OptimizationCycle.Evaluate(split.Training, split.Validation, optimization, optimizers, _nsd.Get, dryRun: true, DateTime.UtcNow), cancellationToken);
+            var optimization = _state.Config?.Optimization ?? new ConfigOptimization();
+            SyncCalibrationExclusions();
+            var policyVersion = Volatile.Read(ref _calibrationPolicyVersion);
+            var excluded = _state.CalibrationExcluded();
+
+            IList<IOptimizer> optimizers;
+            if (string.IsNullOrWhiteSpace(optimizer))
+            {
+                optimizers = CreateOptimizers();
+            }
+            else
+            {
+                var match = CreateOptimizers().FirstOrDefault(o => string.Equals(o.Name, optimizer.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (match == null)
+                    throw new UnknownOptimizerException($"Unknown optimizer '{optimizer}'. Known: {string.Join(", ", KnownOptimizerNames)}.");
+                optimizers = new List<IOptimizer> { match };
+            }
+
+            var snapshots = Snapshots.ToArray();
+            if (!OptimizationDataSplit.TryCreate(snapshots, optimization.EffectiveValidationFraction, out var split) || split == null)
+                throw new OptimizerUnavailableException(
+                    $"The history holds {snapshots.Length} snapshots; a cycle needs at least {OptimizationDataSplit.MinimumSnapshots} to split into training and validation." +
+                    (WhyNoSampling() is { } why ? " " + why : ""));
+
+            var notes = new List<string>();
+            if (!optimization.Enabled)
+                notes.Add("Optimization is disabled (optimization.enabled): no live cycle runs, so nothing would be applied.");
+            if (!HasSufficientHistory(snapshots, optimization))
+                notes.Add($"The history spans less than {MinimumHistoryFraction:P0} of the {optimization.EffectiveTrainingWindowMins}-minute training window; a scheduled cycle would not run on it yet.");
+            if (string.IsNullOrWhiteSpace(optimizer) && ConfiguredMode != Mode)
+                notes.Add(RemovedModes.Contains(ConfiguredMode)
+                    ? $"The configured optimizer mode '{ConfiguredMode}' has been removed, so {DefaultMode} runs."
+                    : $"The configured optimizer mode '{ConfiguredMode}' is not {DefaultMode}, the only mode, so {DefaultMode} runs.");
+            var note = notes.Count > 0 ? string.Join(" ", notes) : null;
+            var result = await Task.Run(() => OptimizationCycle.Evaluate(split.Training, split.Validation, optimization, optimizers, _nsd.Get, dryRun: true, DateTime.UtcNow, excluded), cancellationToken);
+            if (policyVersion != Volatile.Read(ref _calibrationPolicyVersion) || !excluded.SetEquals(_state.CalibrationExcluded()))
+                throw new OptimizerUnavailableException("Calibration exclusions changed during the dry run; run it again with the current sources.");
             return note == null ? result : result with { Report = result.Report with { Note = note } };
         }
         finally
@@ -530,7 +589,7 @@ internal class OptimizationRunner : BackgroundService
     }
 
     /// <summary>
-    /// "absorption=3.10 (was 2.95), rx_adj=3 (was -4), tx_ref=-61 (was unset, scored as -59), error=4.20", leaving out
+    /// "absorption=3.10 (was 2.95), rx_offset=-3 (was 4), tx_ref=-61 (was unset, scored as -59), error=4.20", leaving out
     /// values not proposed. An unset incumbent value is shown with the default <see cref="OptimizationResults"/>
     /// scores it with, labelled as such so it is not mistaken for a setting the node reported.
     /// </summary>
@@ -542,7 +601,7 @@ internal class OptimizationRunner : BackgroundService
         static string Was(double? v, double scoredAs, string format) => v is { } d ? $"was {F(d, format)}" : $"was unset, scored as {F(scoredAs, format)}";
         var parts = new List<string>();
         if (proposed.Absorption is { } a) parts.Add($"absorption={F(a, "0.00")} ({Was(current.Absorption, OptimizationResults.DefaultAbsorption, "0.00")})");
-        if (proposed.RxAdjRssi is { } r) parts.Add($"rx_adj={F(r, "0")} ({Was(current.RxAdjRssi, OptimizationResults.DefaultRxAdjRssi, "0")})");
+        if (proposed.RxOffsetRssi is { } r) parts.Add($"rx_offset={F(r, "0")} ({Was(current.RxOffsetRssi, OptimizationResults.DefaultRxOffsetRssi, "0")})");
         if (proposed.TxRefRssi is { } t) parts.Add($"tx_ref={F(t, "0")} ({Was(current.TxRefRssi, OptimizationResults.DefaultTxRefRssi, "0")})");
         if (proposed.Error is { } e) parts.Add($"error={F(e, "0.00")}");
         return parts.Count > 0 ? string.Join(", ", parts) : "no values";
@@ -550,11 +609,11 @@ internal class OptimizationRunner : BackgroundService
 
     /// <summary>
     /// Which of the values being applied sit on a configured optimization limit. Checked on what is
-    /// actually applied, not the raw fit: rxAdj and txRef are stored as whole dB and absorption is
+    /// actually applied, not the raw fit: rxOffset and txRef are stored as whole dB and absorption is
     /// published to two decimals, so a fit of 29.6 against a limit of 30 lands on the limit.
     /// A limit pair with min == max pins the value on purpose and is not reported.
     /// </summary>
-    internal static List<string> LimitsReached(double? absorption, int? rxAdjRssi, int? txRefRssi, ConfigOptimization optimization)
+    internal static List<string> LimitsReached(double? absorption, int? rxOffsetRssi, int? txRefRssi, ConfigOptimization optimization)
     {
         var reached = new List<string>();
 
@@ -572,7 +631,7 @@ internal class OptimizationRunner : BackgroundService
 
         Check("absorption", absorption.HasValue ? Published(absorption.Value) : null,
             Published(optimization.AbsorptionMin), Published(optimization.AbsorptionMax), "0.00");
-        Check("rx_adj_rssi", rxAdjRssi, Math.Round(optimization.RxAdjRssiMin), Math.Round(optimization.RxAdjRssiMax), "0");
+        Check("rx_offset_rssi", rxOffsetRssi, Math.Round(optimization.RxOffsetRssiMin), Math.Round(optimization.RxOffsetRssiMax), "0");
         Check("tx_ref_rssi", txRefRssi, Math.Round(optimization.TxRefRssiMin), Math.Round(optimization.TxRefRssiMax), "0");
         return reached;
     }

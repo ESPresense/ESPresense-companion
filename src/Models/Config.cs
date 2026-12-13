@@ -191,8 +191,26 @@ namespace ESPresense.Models
         [YamlIgnore] public double AbsorptionMax => Limits.TryGetValue("absorption_max", out var val) ? val : 4;
         [YamlIgnore] public double TxRefRssiMin => Limits.TryGetValue("tx_ref_rssi_min", out var val) ? val : -70;
         [YamlIgnore] public double TxRefRssiMax => Limits.TryGetValue("tx_ref_rssi_max", out var val) ? val : -50;
-        [YamlIgnore] public double RxAdjRssiMin => Limits.TryGetValue("rx_adj_rssi_min", out var val) ? val : -5;
-        [YamlIgnore] public double RxAdjRssiMax => Limits.TryGetValue("rx_adj_rssi_max", out var val) ? val : 30;
+        [YamlIgnore] public double RxOffsetRssiMin => Limits.TryGetValue("rx_offset_rssi_min", out var val) ? val : -30;
+        [YamlIgnore] public double RxOffsetRssiMax => Limits.TryGetValue("rx_offset_rssi_max", out var val) ? val : 5;
+
+        /// <summary>
+        /// Deprecated config fallback, the only place the old limit names are read: before the receiver offset was
+        /// renamed (firmware v5), the limits were rx_adj_rssi_min/max in the subtracted convention. Each is negated
+        /// into the other end of rx_offset_rssi_min/max (min and max swap) unless that key is set, and the old keys
+        /// are dropped, so a later save of this section writes the new ones. Returns the old keys found, for a warning.
+        /// </summary>
+        public List<string> MigrateDeprecatedLimits()
+        {
+            var found = new List<string>();
+            foreach (var (old, replacement) in new[] { ("rx_adj_rssi_min", "rx_offset_rssi_max"), ("rx_adj_rssi_max", "rx_offset_rssi_min") })
+            {
+                if (!Limits.Remove(old, out var v)) continue;
+                found.Add(old);
+                Limits.TryAdd(replacement, -v);
+            }
+            return found;
+        }
 
         [YamlIgnore] public double CorrelationWeight => Weights.TryGetValue("correlation", out var val) ? val : 0.5;
         [YamlIgnore] public double RmseWeight => Weights.TryGetValue("rmse", out var val) ? val : 0.5;
@@ -319,20 +337,31 @@ namespace ESPresense.Models
 
     public partial class ConfigNode
     {
-        [YamlMember(Alias = "name")]
+        // Nulls and the two defaults are left out when the nodes section is written back, so a saved entry
+        // reads like a hand-written one.
+        [YamlMember(Alias = "name", DefaultValuesHandling = DefaultValuesHandling.OmitNull)]
         public string? Name { get; set; }
 
-        [YamlMember(Alias = "id")]
+        [YamlMember(Alias = "id", DefaultValuesHandling = DefaultValuesHandling.OmitNull)]
         public string? Id { get; set; }
 
-        [YamlMember(Alias = "point")]
+        [YamlMember(Alias = "point", DefaultValuesHandling = DefaultValuesHandling.OmitNull)]
         public double[]? Point { get; set; }
 
-        [YamlMember(Alias = "floors")]
+        [YamlMember(Alias = "floors", DefaultValuesHandling = DefaultValuesHandling.OmitNull)]
         public string[]? Floors { get; set; }
 
-        [YamlMember(Alias = "stationary")]
+        [YamlMember(Alias = "stationary", DefaultValuesHandling = DefaultValuesHandling.OmitDefaults)]
+        [System.ComponentModel.DefaultValue(true)]
         public bool Stationary { get; set; } = true;
+
+        /// <summary>
+        /// False keeps this node out of automatic calibration, as a transmitter and as a receiver. Its position,
+        /// tracking and live readings are unaffected.
+        /// </summary>
+        [YamlMember(Alias = "calibrate", DefaultValuesHandling = DefaultValuesHandling.OmitDefaults)]
+        [System.ComponentModel.DefaultValue(true)]
+        public bool Calibrate { get; set; } = true;
 
         public string GetId() => Id ?? Name?.ToSnakeCase()?.ToLower() ?? "none";
     }

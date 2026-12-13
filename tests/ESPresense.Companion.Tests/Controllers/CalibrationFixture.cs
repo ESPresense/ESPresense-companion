@@ -78,10 +78,10 @@ public sealed class CalibrationFixture : IAsyncDisposable
         Link(d, a, 12, -85, 0.4);
         Link(a, d, 12, -85, 0.4);
 
-        // Settings: Alpha has everything, Bravo only tx_ref_rssi, Charlie only rx_adj_rssi.
-        Nsd.Setup(x => x.Get("node-a")).Returns(new NodeSettings { Id = "node-a", Calibration = new CalibrationSettings { TxRefRssi = -59, RxAdjRssi = 2, Absorption = 2.7 } });
+        // Settings: Alpha has everything, Bravo only tx_ref_rssi, Charlie only rx_offset_rssi.
+        Nsd.Setup(x => x.Get("node-a")).Returns(new NodeSettings { Id = "node-a", Calibration = new CalibrationSettings { TxRefRssi = -59, RxOffsetRssi = 2, Absorption = 2.7 } });
         Nsd.Setup(x => x.Get("node-b")).Returns(new NodeSettings { Id = "node-b", Calibration = new CalibrationSettings { TxRefRssi = -61 } });
-        Nsd.Setup(x => x.Get("node-c")).Returns(new NodeSettings { Id = "node-c", Calibration = new CalibrationSettings { RxAdjRssi = -3 } });
+        Nsd.Setup(x => x.Get("node-c")).Returns(new NodeSettings { Id = "node-c", Calibration = new CalibrationSettings { RxOffsetRssi = -3 } });
 
         // Anchored device heard by Alpha and Bravo.
         var anchored = new Device("anchor-1", null, TimeSpan.FromSeconds(30)) { Name = "Anchor One" };

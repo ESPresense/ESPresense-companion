@@ -11,6 +11,7 @@ public sealed class OptimizationSnapshotStore
 {
     private readonly object _lock = new();
     private readonly List<OptimizationSnapshot> _snapshots = new();
+    private HashSet<string> _excluded = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Records the current measurements from <paramref name="state"/> and drops snapshots older than the
@@ -25,7 +26,8 @@ public sealed class OptimizationSnapshotStore
         lock (_lock)
         {
             _snapshots.RemoveAll(s => s.Timestamp < expiryThreshold);
-            _snapshots.Add(os);
+            os = CalibrationExclusions.Filter(os, _excluded);
+            if (_excluded.Count == 0 || os.Measures.Count > 0) _snapshots.Add(os);
         }
         return os;
     }
@@ -33,7 +35,24 @@ public sealed class OptimizationSnapshotStore
     /// <summary>Adds snapshots as-is, without expiring anything.</summary>
     public void AddRange(IEnumerable<OptimizationSnapshot> snapshots)
     {
-        lock (_lock) _snapshots.AddRange(snapshots);
+        lock (_lock) _snapshots.AddRange(snapshots.Select(s => CalibrationExclusions.Filter(s, _excluded))
+            .Where(s => _excluded.Count == 0 || s.Measures.Count > 0));
+    }
+
+    /// <summary>
+    /// Evicts excluded links from existing history immediately. Re-enabling an id starts with fresh
+    /// evidence; it does not resurrect old samples. Copies keep snapshots held by a running cycle stable.
+    /// </summary>
+    public void Exclude(IReadOnlySet<string> excluded)
+    {
+        lock (_lock)
+        {
+            _excluded = new HashSet<string>(excluded, StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < _snapshots.Count; i++)
+                _snapshots[i] = CalibrationExclusions.Filter(_snapshots[i], _excluded);
+            // Empty timestamps must not make a re-enabled source appear to have a mature history.
+            _snapshots.RemoveAll(s => s.Measures.Count == 0);
+        }
     }
 
     public OptimizationSnapshot[] ToArray()

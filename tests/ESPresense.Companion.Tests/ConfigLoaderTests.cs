@@ -29,6 +29,33 @@ public class ConfigLoaderTests
     }
 
     [Test]
+    public async Task LoadAsync_DeprecatedReceiverLimits_AreNegatedIntoTheOffsetLimits_WithAWarning()
+    {
+        // The limits used to be named for the subtracted value; the offset is its negation, so min and max swap.
+        await File.WriteAllTextAsync(_configPath, "optimization:\n  limits:\n    rx_adj_rssi_min: -5\n    rx_adj_rssi_max: 25\n");
+        var logger = new Microsoft.Extensions.Logging.Testing.FakeLogger<ConfigLoader>();
+        var loader = new ConfigLoader(_tempDir, logger);
+
+        await loader.LoadAsync();
+
+        var optimization = loader.Config!.Optimization;
+        Assert.That((optimization.RxOffsetRssiMin, optimization.RxOffsetRssiMax), Is.EqualTo((-25.0, 5.0)));
+        Assert.That(optimization.Limits.Keys, Is.EquivalentTo(new[] { "rx_offset_rssi_min", "rx_offset_rssi_max" }), "a later save writes the new keys");
+        Assert.That(logger.Collector.GetSnapshot().Where(e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning).Select(e => e.Message),
+            Has.One.Contains("rx_offset_rssi_min and rx_offset_rssi_max"));
+    }
+
+    [Test]
+    public void DeprecatedReceiverLimit_DoesNotOverrideTheNewKey()
+    {
+        var optimization = new ESPresense.Models.ConfigOptimization { Limits = { ["rx_adj_rssi_min"] = -5, ["rx_offset_rssi_max"] = 3 } };
+
+        Assert.That(optimization.MigrateDeprecatedLimits(), Is.EqualTo(new[] { "rx_adj_rssi_min" }));
+        Assert.That(optimization.RxOffsetRssiMax, Is.EqualTo(3));
+        Assert.That(optimization.Limits.ContainsKey("rx_adj_rssi_min"), Is.False);
+    }
+
+    [Test]
     public void Constructor_DoesNoIoAndRaisesNoEvents()
     {
         var loader = new ConfigLoader(_tempDir);

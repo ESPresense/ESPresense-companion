@@ -101,6 +101,10 @@ public class Device
     [STJ.JsonIgnore]
     public int? ConfiguredRefRssi { get; set; }
 
+    /// <summary>False when this device's settings keep it out of automatic calibration; it stays anchored.</summary>
+    [STJ.JsonIgnore]
+    public bool Calibrate { get; set; } = true;
+
     [STJ.JsonPropertyName("rssi@1m")]
     public double? RefRssi
     {

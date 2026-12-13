@@ -13,7 +13,7 @@
 		ErrorPercent = 0,
 		ErrorMeters = 1,
 		Absorption = 2,
-		RxRssiAdj = 3,
+		RxOffset = 3,
 		TxRssiRef = 4,
 		VarianceMeters = 5
 	}
@@ -37,8 +37,8 @@
 				case DataPoint.Absorption:
 					num = n1?.absorption;
 					break;
-				case DataPoint.RxRssiAdj:
-					num = n1?.rx_adj_rssi;
+				case DataPoint.RxOffset:
+					num = n1?.rx_offset_rssi;
 					break;
 				case DataPoint.TxRssiRef:
 					num = n1?.tx_ref_rssi;
@@ -71,6 +71,10 @@
 	// Helper function to check if a transmitter is an anchored device
 	function isAnchored(txName: string): boolean {
 		return $calibration?.anchored?.includes(txName) ?? false;
+	}
+
+	function isExcluded(name: string): boolean {
+		return $calibration?.excluded?.includes(name) ?? false;
 	}
 
 	function formatOptimizerTime(value?: string): string {
@@ -129,7 +133,7 @@
 	async function resetCalibration() {
 		const confirmed = await showConfirm({
 			title: 'Reset Calibration',
-			body: 'Are you sure you want to reset the calibration? This will reset rx_adj_rssi, tx_ref_rssi, and absorption for all nodes. This action cannot be undone.'
+			body: 'Are you sure you want to reset the calibration? This will reset the receiver offset, tx_ref_rssi, and absorption for all nodes. This action cannot be undone.'
 		});
 
 		if (!confirmed) return;
@@ -243,6 +247,9 @@
 		{#if $calibration?.matrix}
 			<div class="card">
 				<header class="text-lg font-semibold mb-4">Node Calibration</header>
+				{#if $calibration.excluded?.length}
+					<p class="text-sm text-surface-600-400 mb-4">⊘ Excluded from automatic calibration. Readings stay visible; summary metrics use included links.</p>
+				{/if}
 				<div class="space-y-4">
 					<div class="flex flex-col gap-6 rounded-lg border border-surface-300-700 bg-surface-50-950 p-4 shadow-sm">
 						<div class="flex flex-wrap items-center justify-between gap-3">
@@ -250,7 +257,7 @@
 								<button class="btn {data_point === 0 ? 'preset-filled-primary-500' : 'preset-ghost-surface-500'}" onclick={() => (data_point = 0)}>Error %</button>
 								<button class="btn {data_point === 1 ? 'preset-filled-primary-500' : 'preset-ghost-surface-500'}" onclick={() => (data_point = 1)}>Error (m)</button>
 								<button class="btn {data_point === 2 ? 'preset-filled-primary-500' : 'preset-ghost-surface-500'}" onclick={() => (data_point = 2)}>Absorption</button>
-								<button class="btn {data_point === 3 ? 'preset-filled-primary-500' : 'preset-ghost-surface-500'}" onclick={() => (data_point = 3)}>Rx Rssi Adj</button>
+								<button class="btn {data_point === 3 ? 'preset-filled-primary-500' : 'preset-ghost-surface-500'}" onclick={() => (data_point = 3)}>Receiver offset</button>
 								<button class="btn {data_point === 4 ? 'preset-filled-primary-500' : 'preset-ghost-surface-500'}" onclick={() => (data_point = 4)}>Tx Rssi Ref</button>
 								<button class="btn {data_point === 5 ? 'preset-filled-primary-500' : 'preset-ghost-surface-500'}" onclick={() => (data_point = 5)}>Variance (m)</button>
 							</div>
@@ -267,7 +274,11 @@
 									<th style="text-align: center; color: oklch(1 0 none);">Name</th>
 									{#each rxColumns as id}
 										<th class="h-32 whitespace-nowrap px-2 py-1 min-w-10" style="position: relative;">
-											<div style="writing-mode: vertical-rl; text-orientation: mixed; position: absolute; bottom: 8px; left: 50%; transform-origin: center; transform: translateX(-50%) rotate(180deg); white-space: nowrap; color: oklch(1 0 none);">Rx: {id}</div>
+											<div style="writing-mode: vertical-rl; text-orientation: mixed; position: absolute; bottom: 8px; left: 50%; transform-origin: center; transform: translateX(-50%) rotate(180deg); white-space: nowrap; color: oklch(1 0 none);">
+												Rx: {id}{#if isExcluded(id)}
+													<span class="opacity-70" aria-label="Excluded from automatic calibration" use:tooltip={'Excluded from automatic calibration'}>⊘</span>
+												{/if}
+											</div>
 										</th>
 									{/each}
 								</tr>
@@ -275,14 +286,17 @@
 							<tbody>
 								{#each Object.entries($calibration.matrix).sort((a, b) => a[0].localeCompare(b[0])) as [id1, n1] (id1)}
 									<tr>
-										<td style="text-align: right; white-space: nowrap;"
-											>Tx: {id1}{#if isAnchored(id1)}
-												📍{/if}</td
-										>
+										<td style="text-align: right; white-space: nowrap;">
+											Tx: {id1}{#if isAnchored(id1)}
+												📍{/if}
+											{#if isExcluded(id1)}
+												<span class="opacity-70" aria-label="Excluded from automatic calibration" use:tooltip={'Excluded from automatic calibration'}>⊘</span>
+											{/if}
+										</td>
 										{#each rxColumns as id2 (id2)}
-											<td style="text-align: center; {coloring(n1[id2]?.percent)}" use:tooltip={n1[id2] ? `Map Distance ${n1[id2].mapDistance?.toFixed(1)} - Measured ${n1[id2]?.distance?.toFixed(1)} = Error ${n1[id2]?.diff?.toFixed(1)}` : 'No beacon Received in last 30 seconds'}
-												>{#if n1[id2]}{value(n1[id2], data_point)}{/if}</td
-											>
+											<td style="text-align: center; {coloring(n1[id2]?.percent)}" use:tooltip={n1[id2] ? `Map Distance ${n1[id2].mapDistance?.toFixed(1)} - Measured ${n1[id2]?.distance?.toFixed(1)} = Error ${n1[id2]?.diff?.toFixed(1)}` : 'No beacon Received in last 30 seconds'}>
+												{#if n1[id2]}{value(n1[id2], data_point)}{/if}
+											</td>
 										{/each}
 									</tr>
 								{/each}

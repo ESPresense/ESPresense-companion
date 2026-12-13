@@ -4,6 +4,8 @@
 	import { apiFetch } from '#lib/api.js';
 	import { gotoDetail } from '#lib/urls.js';
 	import type { NodeSettingDetails } from '#lib/types.js';
+	import { showComponent } from '#lib/modal/modalStore.js';
+	import NodeSettingsModal from '#lib/modals/NodeSettingsModal.svelte';
 	import TriStateCheckbox from '#lib/TriStateCheckbox.svelte';
 	import { onMount } from 'svelte';
 
@@ -68,6 +70,10 @@
 		}
 	}
 
+	function addNode() {
+		showComponent(NodeSettingsModal, { nodeConfig: { id: null, name: null, point: null, floors: null, stationary: true, calibrate: true } });
+	}
+
 	onMount(() => {
 		loadSettings();
 	});
@@ -80,7 +86,10 @@
 <div class="h-full overflow-y-auto">
 	<div class="w-full px-4 py-4 space-y-6">
 		<header class="flex flex-wrap items-center justify-between gap-4">
-			<h1 class="text-2xl font-bold text-surface-900-100">Nodes</h1>
+			<div class="flex items-center gap-4">
+				<h1 class="text-2xl font-bold text-surface-900-100">Nodes</h1>
+				<button class="btn btn-sm preset-tonal" onclick={addNode}>Add node</button>
+			</div>
 			{#if loading}
 				<span class="text-sm italic text-surface-600">Loading update preferences...</span>
 			{:else}

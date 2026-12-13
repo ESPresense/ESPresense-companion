@@ -90,7 +90,7 @@ public class SelfCalibrationTests
     /// <summary>
     /// RSSI exactly as a home with these per-receiver gain errors and absorptions would produce it:
     /// rssi = txRef + rxBias - 10*absorption*log10(d) + noise. A positive bias is a receiver that
-    /// hears hot, which is precisely what RxAdjRssi exists to absorb.
+    /// hears hot, which is precisely what a negative RxOffsetRssi exists to cancel.
     /// </summary>
     private static OptimizationSnapshot Synth(Dictionary<string, OptNode> nodes,
         Func<string, double> absorption, Func<string, double> rxBias,
@@ -110,7 +110,7 @@ public class SelfCalibrationTests
                         Rx = rx,
                         Tx = tx,
                         Rssi = TxRef + rxBias(rx.Id) - 10 * absorption(rx.Id) * Math.Log10(d) + noiseSd * Gauss(rnd),
-                        RssiRxAdj = 0,
+                        RssiRxOffset = 0,
                         RefRssi = TxRef,
                         Distance = d,
                     });
@@ -125,9 +125,9 @@ public class SelfCalibrationTests
         results?.Nodes.TryGetValue(m.Rx.Id, out rx);
         results?.Nodes.TryGetValue(m.Tx.Id, out tx);
         var absorption = rx?.Absorption ?? MidAbsorption;
-        var rxAdj = rx?.RxAdjRssi ?? 0;
+        var rxOffset = rx?.RxOffsetRssi ?? 0;
         var txRef = tx?.TxRefRssi ?? m.RefRssi;
-        return Math.Pow(10, (txRef + rxAdj - m.Rssi) / (10 * absorption));
+        return Math.Pow(10, (txRef - rxOffset - m.Rssi) / (10 * absorption));
     }
 
     private double MedianRangeError(OptimizationSnapshot os, OptimizationResults? results) =>
@@ -142,8 +142,8 @@ public class SelfCalibrationTests
 
     /// <summary>
     /// per_node_absorption is the only optimizer mode, so it is what every user's continuous
-    /// calibration runs. It fits rxAdj+absorption per receiver and txRef per transmitter
-    /// jointly, which leaves a gauge freedom (txRef up, rxAdj down); so instead of checking the
+    /// calibration runs. It fits rxOffset+absorption per receiver and txRef per transmitter
+    /// jointly, which leaves a gauge freedom (txRef and rxOffset up together); so instead of checking the
     /// parameters, check the thing users feel — the calibrated system must range better.
     /// </summary>
     [Test]
@@ -180,12 +180,12 @@ public class SelfCalibrationTests
         var results = new PerNodeAbsorptionRxTx(_state, NullLogger<PerNodeAbsorptionRxTx>.Instance).Optimize(os, new Dictionary<string, NodeSettings>());
 
         foreach (var (id, p) in results.Nodes.OrderBy(kv => kv.Key))
-            TestContext.WriteLine($"{id}: absorption {p.Absorption:0.000} rxAdj {p.RxAdjRssi:0.00} txRef {p.TxRefRssi:0.00}");
+            TestContext.WriteLine($"{id}: absorption {p.Absorption:0.000} rxOffset {p.RxOffsetRssi:0.00} txRef {p.TxRefRssi:0.00}");
         Assert.That(results.Nodes, Is.Not.Empty);
         foreach (var (id, p) in results.Nodes)
         {
             if (p.Absorption != null) Assert.That(p.Absorption, Is.InRange(Opt.AbsorptionMin, Opt.AbsorptionMax), $"{id} absorption");
-            if (p.RxAdjRssi != null) Assert.That(p.RxAdjRssi, Is.InRange(Opt.RxAdjRssiMin, Opt.RxAdjRssiMax), $"{id} rxAdj");
+            if (p.RxOffsetRssi != null) Assert.That(p.RxOffsetRssi, Is.InRange(Opt.RxOffsetRssiMin, Opt.RxOffsetRssiMax), $"{id} rxOffset");
             if (p.TxRefRssi != null) Assert.That(p.TxRefRssi, Is.InRange(Opt.TxRefRssiMin, Opt.TxRefRssiMax), $"{id} txRef");
         }
 
@@ -193,11 +193,11 @@ public class SelfCalibrationTests
         Assert.That(results.Nodes.Values.Select(p => p.Absorption), Has.All.EqualTo(Opt.AbsorptionMax).Within(1e-6),
             "an absorption above the configured ceiling should pin every receiver's proposal to it");
 
-        // The joint fit spreads the capped absorption over rxAdj and txRef, so the hot receiver need not land on
-        // rxAdj_max itself; it must still stand well clear of every other receiver rather than be absorbed by them.
-        var hot = results.Nodes["n05"].RxAdjRssi!.Value;
+        // The joint fit spreads the capped absorption over rxOffset and txRef, so the hot receiver need not land on
+        // rx_offset_rssi_min itself; it must still stand well clear of every other receiver rather than be absorbed by them.
+        var hot = results.Nodes["n05"].RxOffsetRssi!.Value;
         foreach (var (id, p) in results.Nodes.Where(kv => kv.Key != "n05"))
-            Assert.That(hot - p.RxAdjRssi!.Value, Is.GreaterThan(20), $"the 40 dB hot receiver should stand out from {id}");
+            Assert.That(p.RxOffsetRssi!.Value - hot, Is.GreaterThan(20), $"the 40 dB hot receiver should stand out from {id}");
     }
 
     // ---- robot survey: real radio, through the pipeline as shipped -------------------------------
@@ -236,7 +236,7 @@ public class SelfCalibrationTests
                     Rx = rx,
                     Tx = new OptNode { Id = "robot", Name = "robot", Location = Truth(p) },
                     Rssi = rssi?.Invoke(meas) ?? meas.Rssi,
-                    RssiRxAdj = meas.RxAdj ?? 0, // the rxAdj baked into Rssi; null would hide rxAdj proposals from the gate
+                    RssiRxOffset = meas.RxOffset ?? 0, // the rxOffset baked into Rssi; null would hide rxOffset proposals from the gate
                     RefRssi = TxRef, // the calibrate beacon's rssi@1m
                     DistVar = meas.Sd * meas.Sd,
                     Distance = meas.Dist,
@@ -263,10 +263,10 @@ public class SelfCalibrationTests
     /// <summary>
     /// Distance the system would infer under these settings; same model OptimizationResults.Evaluate
     /// uses, with the beacon's txRef fixed at its rssi@1m, exactly as a device is ranged. The node
-    /// would publish raw - rxAdj under the new settings, and raw is Rssi + the rxAdj at capture.
+    /// would publish raw + rxOffset under the new settings, and raw is Rssi - the rxOffset at capture.
     /// </summary>
     private static double Ranged(Meas meas, NodeSettings s) =>
-        Math.Pow(10, (TxRef + (s.Calibration.RxAdjRssi ?? 0) - (meas.RxAdj ?? 0) - meas.Rssi) / (10 * (s.Calibration.Absorption ?? 2.7)));
+        Math.Pow(10, (TxRef - (s.Calibration.RxOffsetRssi ?? 0) + (meas.RxOffset ?? 0) - meas.Rssi) / (10 * (s.Calibration.Absorption ?? 2.7)));
 
     private static double HeldOutMedian(IEnumerable<SurveyPoint> test, Dictionary<string, OptNode> rxNodes, NodeSettingsStore nss) =>
         Median(test.SelectMany(pt => pt.M
@@ -276,7 +276,7 @@ public class SelfCalibrationTests
     private static string Describe(NodeSettingsStore nss, string id)
     {
         var c = nss.Get(id).Calibration;
-        return c.Absorption == null && c.RxAdjRssi == null ? "-" : $"{c.Absorption:0.00}/{c.RxAdjRssi,3}";
+        return c.Absorption == null && c.RxOffsetRssi == null ? "-" : $"{c.Absorption:0.00}/{c.RxOffsetRssi,3}";
     }
 
     /// <summary>
@@ -288,7 +288,7 @@ public class SelfCalibrationTests
     /// 8.62 m (cold-start defaults) to ~2.3 m, well under the nodes' own tuned firmware estimates
     /// (4.94 m); the bar here is half, leaving room for other homes. per_node_absorption used to
     /// make it WORSE (10.65 m): its quartic penalty against
-    /// under-estimated distances pushed rxAdj positive, and the joint fit hid that behind a
+    /// under-estimated distances pushed rxOffset negative, and the joint fit hid that behind a
     /// matching txRef shift the gate's RSSI-space score cannot see. It now fits in dB with txRef
     /// anchored, and the gate also scores with txRef held (see OptimizationResults.Evaluate).
     /// </summary>
@@ -316,8 +316,8 @@ public class SelfCalibrationTests
         var after = HeldOutMedian(test, rxNodes, nss);
 
         var applied = rxNodes.Keys.Where(id => nss.Get(id).Calibration.Absorption != null
-                                            || nss.Get(id).Calibration.RxAdjRssi != null).ToList();
-        TestContext.WriteLine($"mode per_node_absorption: cycle applied calibration to {applied.Count} receivers (absorption/rxAdj)");
+                                            || nss.Get(id).Calibration.RxOffsetRssi != null).ToList();
+        TestContext.WriteLine($"mode per_node_absorption: cycle applied calibration to {applied.Count} receivers (absorption/rxOffset)");
         foreach (var id in applied) TestContext.WriteLine($"  {id,-6} {Describe(nss, id)}");
         TestContext.WriteLine($"\nheld-out median |range error|: before cycle {before:0.00} m, after {after:0.00} m " +
                               $"(nodes' own reported distances: {reported:0.00} m)");
@@ -332,7 +332,7 @@ public class SelfCalibrationTests
     /// <summary>
     /// Continuous calibration runs every interval on a home that has not changed, so successive
     /// cycles see the same radio plus noise. Proposals must settle, not wander: the live Companion
-    /// was seen rewriting a node's rxAdj by 3–7 dB an hour on a stationary house, which is the gate
+    /// was seen rewriting a node's rxOffset by 3–7 dB an hour on a stationary house, which is the gate
     /// accepting noise as improvement over and over. Each cycle here gets a fresh noisy snapshot
     /// (per-measurement sd from the survey) and the short history production keeps; after the
     /// first applied calibration the settings must stay put and held-out ranging must not slide.
@@ -354,7 +354,7 @@ public class SelfCalibrationTests
         // ExecuteAsync primes three snapshots before the first cycle and keeps a few minutes of history.
         const int cycles = 8, window = 4;
         var history = new List<OptimizationSnapshot> { Noisy(), Noisy(), Noisy() };
-        var trajectory = new List<(int Cycle, Dictionary<string, (int? RxAdj, double? Absorption)> Settings, double HeldOut)>();
+        var trajectory = new List<(int Cycle, Dictionary<string, (int? RxOffset, double? Absorption)> Settings, double HeldOut)>();
         for (var k = 0; k < cycles; k++)
         {
             var os = Noisy();
@@ -362,18 +362,18 @@ public class SelfCalibrationTests
             if (history.Count > window) history.RemoveAt(0);
             await runner.RunCycleAsync(os, history.ToList(), Opt, optimizers);
             trajectory.Add((k,
-                rxNodes.Keys.ToDictionary(id => id, id => (nss.Get(id).Calibration.RxAdjRssi, nss.Get(id).Calibration.Absorption)),
+                rxNodes.Keys.ToDictionary(id => id, id => (nss.Get(id).Calibration.RxOffsetRssi, nss.Get(id).Calibration.Absorption)),
                 HeldOutMedian(test, rxNodes, nss)));
         }
 
         var ids = rxNodes.Keys.OrderBy(x => x).ToList();
-        TestContext.WriteLine($"mode per_node_absorption: settings (absorption/rxAdj) after each cycle, held-out median range error");
+        TestContext.WriteLine($"mode per_node_absorption: settings (absorption/rxOffset) after each cycle, held-out median range error");
         TestContext.WriteLine($"{"cycle",5} {"m",6}  " + string.Join(" ", ids.Select(id => $"{id,9}")));
         foreach (var t in trajectory)
             TestContext.WriteLine($"{t.Cycle,5} {t.HeldOut,6:0.00}  " + string.Join(" ", ids.Select(id =>
-                t.Settings[id] is { RxAdj: null, Absorption: null } ? $"{"-",9}" : $"{t.Settings[id].Absorption,5:0.00}/{t.Settings[id].RxAdj,3}")));
+                t.Settings[id] is { RxOffset: null, Absorption: null } ? $"{"-",9}" : $"{t.Settings[id].Absorption,5:0.00}/{t.Settings[id].RxOffset,3}")));
 
-        Assert.That(trajectory.Any(t => t.Settings.Values.Any(s => s.RxAdj != null || s.Absorption != null)), "no cycle applied any calibration");
+        Assert.That(trajectory.Any(t => t.Settings.Values.Any(s => s.RxOffset != null || s.Absorption != null)), "no cycle applied any calibration");
 
         // The first couple of cycles may still refine while the history fills; after that the settings
         // must hold. 3 dB / 0.3 are a step of the kind the live Companion was seen taking every hour.
@@ -385,7 +385,7 @@ public class SelfCalibrationTests
             {
                 var (rx0, ab0) = settled.Settings[id];
                 var (rx1, ab1) = t.Settings[id];
-                if (Math.Abs((rx1 ?? 0) - (rx0 ?? 0)) > 3) wander.Add($"cycle {t.Cycle} {id} rxAdj {rx0} -> {rx1}");
+                if (Math.Abs((rx1 ?? 0) - (rx0 ?? 0)) > 3) wander.Add($"cycle {t.Cycle} {id} rxOffset {rx0} -> {rx1}");
                 if (Math.Abs((ab1 ?? 0) - (ab0 ?? 0)) > 0.3) wander.Add($"cycle {t.Cycle} {id} absorption {ab0:0.00} -> {ab1:0.00}");
             }
         Assert.That(wander, Is.Empty, $"settings kept moving after cycle {settleBy} (per_node_absorption):\n  " + string.Join("\n  ", wander));
@@ -491,11 +491,11 @@ public class SelfCalibrationTests
 
     private sealed class Meas
     {
-        /// <summary>As published: the node subtracts its rxAdj before reporting (BleFingerprint.cpp), so raw = Rssi + RxAdj.</summary>
+        /// <summary>As published: the node adds its rxOffset before reporting (BleFingerprint.cpp), so raw = Rssi - RxOffset.</summary>
         public double Rssi { get; set; }
         public double Dist { get; set; }
         public double Sd { get; set; }
-        /// <summary>The node's rxAdj at capture, when the fixture records it; without it proposals are relative to that unknown.</summary>
-        public double? RxAdj { get; set; }
+        /// <summary>The node's rxOffset at capture, when the fixture records it; without it proposals are relative to that unknown.</summary>
+        public double? RxOffset { get; set; }
     }
 }

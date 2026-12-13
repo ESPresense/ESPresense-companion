@@ -36,6 +36,16 @@ export interface Node {
 	sourceType: 'Config' | 'Discovered';
 }
 
+/** One entry of config.yaml's `nodes:` list. Mirrors NodeController.NodeConfig. */
+export type NodeConfig = {
+	id: string | null;
+	name: string | null;
+	point: number[] | null;
+	floors: string[] | null;
+	stationary: boolean;
+	calibrate: boolean;
+};
+
 export interface Device {
 	id: string;
 	name: string;
@@ -117,7 +127,7 @@ export type NodeSetting = {
 	calibration: {
 		absorption: number | null;
 		rxRefRssi: number | null;
-		rxAdjRssi: number | null;
+		rxOffsetRssi: number | null;
 		txRefRssi: number | null;
 	};
 };
@@ -135,6 +145,8 @@ export type DeviceSetting = {
 	x?: number | null;
 	y?: number | null;
 	z?: number | null;
+	/** False keeps an anchored device out of automatic calibration; unset means it is used. */
+	calibrate?: boolean | null;
 	error?: string;
 };
 
@@ -206,7 +218,7 @@ export interface NodeCalibrationMatrix {
 	[txName: string]: {
 		[rxName: string]: {
 			tx_ref_rssi?: number;
-			rx_adj_rssi?: number;
+			rx_offset_rssi?: number;
 			absorption?: number;
 			mapDistance: number;
 			distance: number;
@@ -268,6 +280,8 @@ export interface CalibrationResponse {
 	bestR?: number;
 	optimizerState?: OptimizerState;
 	anchored?: string[];
+	/** Display names of transmitters or receivers excluded from automatic calibration. */
+	excluded?: string[];
 }
 
 /**

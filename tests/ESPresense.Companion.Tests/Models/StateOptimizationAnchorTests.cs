@@ -126,7 +126,7 @@ public class StateOptimizationAnchorTests
     }
 
     [Test]
-    public void TakeOptimizationSnapshot_AnchorMeasureCarriesTheRxAdjItWasTakenWith()
+    public void TakeOptimizationSnapshot_AnchorMeasureCarriesTheRxOffsetItWasTakenWith()
     {
         var node = new Node("node1", NodeSourceType.Config);
         node.Update(_configLoader.Config!, new ConfigNode { Name = "Node 1", Point = new double[] { 0, 0, 0 } }, Enumerable.Empty<Floor>());
@@ -138,15 +138,15 @@ public class StateOptimizationAnchorTests
 
         var deviceNode = new DeviceToNode(device, node);
         device.Nodes["node1"] = deviceNode;
-        deviceNode.ReadMessage(new DeviceMessage { Rssi = -60, RssiRxAdj = 4, RefRssi = -59, Distance = 3.5 });
+        deviceNode.ReadMessage(new DeviceMessage { Rssi = -60, RssiRxOffset = 4, RefRssi = -59, Distance = 3.5 });
         var before = new OptimizationSnapshotStore().Take(_state).Measures.Single(m => m.Tx.Id == device.Id);
 
-        // The node's rxAdj moves from 4 to 7, so the same signal is now published 3 dB lower.
-        deviceNode.ReadMessage(new DeviceMessage { Rssi = -63, RssiRxAdj = 7, RefRssi = -59, Distance = 3.5 });
+        // The node's rxOffset moves from 4 to 7, so the same signal is now published 3 dB higher.
+        deviceNode.ReadMessage(new DeviceMessage { Rssi = -57, RssiRxOffset = 7, RefRssi = -59, Distance = 3.5 });
         var after = new OptimizationSnapshotStore().Take(_state).Measures.Single(m => m.Tx.Id == device.Id);
 
-        Assert.That(before.GetAdjustedRssi(5), Is.EqualTo(-61));
-        Assert.That(after.GetAdjustedRssi(5), Is.EqualTo(before.GetAdjustedRssi(5)), "readings from either side of an rxAdj change must agree once re-based");
+        Assert.That(before.GetAdjustedRssi(5), Is.EqualTo(-59));
+        Assert.That(after.GetAdjustedRssi(5), Is.EqualTo(before.GetAdjustedRssi(5)), "readings from either side of an rxOffset change must agree once re-based");
     }
 
     [Test]

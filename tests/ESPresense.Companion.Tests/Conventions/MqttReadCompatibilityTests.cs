@@ -21,7 +21,7 @@ public class MqttReadCompatibilityTests
         """{"mac":"0123456789ad","id":"iBeacon:00000000-0000-0000-0000-000000000000-0-0","rssi@1m":-120,"rssi":-78.00,"rawRssi":-84.00,"distance":0.03,"var":0.00,"int":3809}""",
         """{"mac":"0123456789ae","id":"sensor","name":"Sensor","rssi@1m":-65,"rssi":-83.88,"rawRssi":-83.88,"rssiVar":20.67,"distance":5.00,"var":6.99,"int":2192,"mV":3026,"temp":23.00}""",
         """{"mac":"0123456789af","id":"node:abcdef","name":"abcdef","rssi@1m":-59,"rssi":-13.74,"rawRssi":-13.74,"rssiVar":1.73,"distance":0.02,"var":0.00,"close":true,"int":265}""",
-        // Pre-v5 firmware: rxAdj instead of rawRssi
+        // Pre-v5 firmware: rxOffset instead of rawRssi
         """{"id":"phone:example","rssi@1m":-59,"rssi":-77,"raw":5.25,"distance":5.22,"rxAdj":5,"int":640}""",
         // Leniency the old parse had
         """{"RSSI":-70.5,"Distance":"1.5","rssi@1m":"-59","name":42}""",

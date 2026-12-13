@@ -25,6 +25,9 @@ public class Node(string id, NodeSourceType sourceType)
     public bool HasLocation => X.HasValue && Y.HasValue && Z.HasValue;
     public bool Stationary { get; private set; }
 
+    /// <summary>False when config.yaml keeps this node out of automatic calibration (<c>calibrate: false</c>).</summary>
+    public bool Calibrate { get; private set; } = true;
+
     [JsonConverter(typeof(NodeToNodeConverter))]
     public ConcurrentDictionary<string, NodeToNode> Nodes { get; } = new(comparer: StringComparer.OrdinalIgnoreCase);
 
@@ -59,6 +62,7 @@ public class Node(string id, NodeSourceType sourceType)
         if (point == null) X = Y = Z = null;
         else Location = new Point3D(point[0], point[1], point[2]);
         Stationary = cn.Stationary;
+        Calibrate = cn.Calibrate;
         SourceType = NodeSourceType.Config;
     }
 
@@ -79,6 +83,7 @@ public class Node(string id, NodeSourceType sourceType)
         yield return new("Y", Y?.ToString() ?? "");
         yield return new("Z", Z?.ToString() ?? "");
         yield return new("Stationary", Stationary.ToString());
+        yield return new("Use for calibration", Calibrate.ToString());
         yield return new("Floors", Floors?.Length.ToString() ?? "");
         yield return new("Nodes", Nodes.Count.ToString());
         yield return new("RxNodes", RxNodes.Count.ToString());

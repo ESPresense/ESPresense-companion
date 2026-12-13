@@ -10,7 +10,7 @@ namespace ESPresense.Models;
 public static class CalibrationCellKeys
 {
     public const string TxRefRssi = "tx_ref_rssi";
-    public const string RxAdjRssi = "rx_adj_rssi";
+    public const string RxOffsetRssi = "rx_offset_rssi";
     public const string Absorption = "absorption";
     public const string MapDistance = "mapDistance";
     public const string Distance = "distance";
@@ -20,10 +20,10 @@ public static class CalibrationCellKeys
     public const string Var = "var";
 
     /// <summary>Every key, in wire order.</summary>
-    public static readonly IReadOnlyList<string> All = [TxRefRssi, RxAdjRssi, Absorption, MapDistance, Distance, Rssi, Diff, Percent, Var];
+    public static readonly IReadOnlyList<string> All = [TxRefRssi, RxOffsetRssi, Absorption, MapDistance, Distance, Rssi, Diff, Percent, Var];
 
     /// <summary>Keys that are omitted when the value is unknown.</summary>
-    public static readonly IReadOnlyList<string> Optional = [TxRefRssi, RxAdjRssi, Absorption, Var];
+    public static readonly IReadOnlyList<string> Optional = [TxRefRssi, RxOffsetRssi, Absorption, Var];
 }
 
 /// <summary>
@@ -34,7 +34,7 @@ public static class CalibrationCellKeys
 public sealed record CalibrationCell(
     // The converter does the writing; these names keep the Swagger schema in step with the wire keys.
     [property: JsonPropertyName(CalibrationCellKeys.TxRefRssi)] double? TxRefRssi,
-    [property: JsonPropertyName(CalibrationCellKeys.RxAdjRssi)] double? RxAdjRssi,
+    [property: JsonPropertyName(CalibrationCellKeys.RxOffsetRssi)] double? RxOffsetRssi,
     [property: JsonPropertyName(CalibrationCellKeys.Absorption)] double? Absorption,
     [property: JsonPropertyName(CalibrationCellKeys.MapDistance)] double MapDistance,
     [property: JsonPropertyName(CalibrationCellKeys.Distance)] double Distance,
@@ -51,7 +51,7 @@ public sealed record CalibrationCell(
     public IEnumerable<KeyValuePair<string, double>> Entries()
     {
         if (TxRefRssi is { } tx) yield return new(CalibrationCellKeys.TxRefRssi, tx);
-        if (RxAdjRssi is { } rx) yield return new(CalibrationCellKeys.RxAdjRssi, rx);
+        if (RxOffsetRssi is { } rx) yield return new(CalibrationCellKeys.RxOffsetRssi, rx);
         if (Absorption is { } abs) yield return new(CalibrationCellKeys.Absorption, abs);
         yield return new(CalibrationCellKeys.MapDistance, MapDistance);
         yield return new(CalibrationCellKeys.Distance, Distance);
@@ -67,7 +67,7 @@ public sealed record CalibrationCell(
         double? v = key switch
         {
             CalibrationCellKeys.TxRefRssi => TxRefRssi,
-            CalibrationCellKeys.RxAdjRssi => RxAdjRssi,
+            CalibrationCellKeys.RxOffsetRssi => RxOffsetRssi,
             CalibrationCellKeys.Absorption => Absorption,
             CalibrationCellKeys.MapDistance => MapDistance,
             CalibrationCellKeys.Distance => Distance,
@@ -95,7 +95,7 @@ public sealed record CalibrationCell(
     public CalibrationCell MergeOver(CalibrationCell? previous) => previous is null ? this : this with
     {
         TxRefRssi = TxRefRssi ?? previous.TxRefRssi,
-        RxAdjRssi = RxAdjRssi ?? previous.RxAdjRssi,
+        RxOffsetRssi = RxOffsetRssi ?? previous.RxOffsetRssi,
         Absorption = Absorption ?? previous.Absorption,
         Var = Var ?? previous.Var
     };
@@ -121,7 +121,7 @@ public sealed class CalibrationCellJsonConverter : JsonConverter<CalibrationCell
         var values = JsonSerializer.Deserialize<Dictionary<string, double>>(ref reader, options) ?? new();
         double? Opt(string k) => values.TryGetValue(k, out var v) ? v : null;
         return new CalibrationCell(
-            Opt(CalibrationCellKeys.TxRefRssi), Opt(CalibrationCellKeys.RxAdjRssi), Opt(CalibrationCellKeys.Absorption),
+            Opt(CalibrationCellKeys.TxRefRssi), Opt(CalibrationCellKeys.RxOffsetRssi), Opt(CalibrationCellKeys.Absorption),
             Opt(CalibrationCellKeys.MapDistance) ?? 0, Opt(CalibrationCellKeys.Distance) ?? 0, Opt(CalibrationCellKeys.Rssi) ?? 0,
             Opt(CalibrationCellKeys.Var));
     }

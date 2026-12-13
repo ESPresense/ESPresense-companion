@@ -149,14 +149,14 @@ public sealed record OptimizerDeviceFrameGate(double Composite, double R, double
 /// <summary>On how many of the eval snapshots, each scored by itself, the proposal did not beat the incumbent.</summary>
 public sealed record OptimizerEverySnapshotGate(int LostOn, int Of, bool Passed);
 
-/// <summary>A proposed value for one node, as it would be applied (absorption to 2 decimals, rxAdj and txRef to whole dB). Null means unchanged.</summary>
+/// <summary>A proposed value for one node, as it would be applied (absorption to 2 decimals, rxOffset and txRef to whole dB). Null means unchanged.</summary>
 public sealed record OptimizerNodeProposal(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Absorption,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? RxAdjRssi,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? RxOffsetRssi,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? TxRefRssi,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? Error)
 {
-    public static OptimizerNodeProposal From(ProposedValues v) => new(v.Absorption, v.RxAdjRssi, v.TxRefRssi, v.Error);
+    public static OptimizerNodeProposal From(ProposedValues v) => new(v.Absorption, v.RxOffsetRssi, v.TxRefRssi, v.Error);
 }
 
 /// <summary>
@@ -197,8 +197,8 @@ public sealed record OptimizerMeasuresReport(
     IReadOnlyList<OptimizerMeasureCell> Cells);
 
 /// <summary>
-/// One tx/rx pair across the pooled training snapshots: mean RSSI as published (it includes the rxAdj the node had
-/// at the time; <see cref="RxAdj"/> lists every value seen), its spread, mean refRssi, mean rssiVar, the map
+/// One tx/rx pair across the pooled training snapshots: mean RSSI as published (it includes the rxOffset the node had
+/// at the time; <see cref="RxOffset"/> lists every value seen), its spread, mean refRssi, mean rssiVar, the map
 /// distance and the mean measured distance. <see cref="TxAnchor"/> marks an anchored device as the transmitter.
 /// </summary>
 public sealed record OptimizerMeasureCell(
@@ -208,7 +208,7 @@ public sealed record OptimizerMeasureCell(
     int Samples,
     double Rssi,
     double? RssiSd,
-    IReadOnlyList<double?> RxAdj,
+    IReadOnlyList<double?> RxOffset,
     double RefRssi,
     double? RssiVar,
     double MapDistance,

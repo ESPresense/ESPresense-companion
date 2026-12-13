@@ -34,6 +34,7 @@
 				localSettings.x = null;
 				localSettings.y = null;
 				localSettings.z = null;
+				localSettings.calibrate = null;
 			} else {
 				// Normalize anchor coordinates (allow empty values to clear anchor)
 				const normalizeCoordinate = (value: unknown) => {
