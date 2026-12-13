@@ -37,7 +37,7 @@ public class MqttFloorPlanPublisherTests
         Assert.That(root.GetProperty("version").GetInt32(), Is.EqualTo(2));
         Assert.That(payloads.Keys, Is.EquivalentTo(new[]
         {
-            MqttTopics.CompanionMapFloorPrefix + "ground", MqttTopics.CompanionMapFloorPrefix + "up%2Fstairs%232"
+            "espresense/map/floor/ground", "espresense/map/floor/up%2Fstairs%232"
         }));
         using var floorReport = JsonDocument.Parse(payloads[MqttTopics.CompanionMapFloor("ground")]);
         Assert.That(floorReport.RootElement.GetProperty("revision").GetString(),
@@ -76,8 +76,8 @@ public class MqttFloorPlanPublisherTests
         var ground = MqttTopics.CompanionMapFloor("ground");
         var upstairs = MqttTopics.CompanionMapFloor("upstairs");
         await connection.GetClientAsync();
-        Assert.That(client.Published.Where(message => message.Topic.StartsWith("espresense/companion/map/"))
-            .Select(message => message.Topic), Is.EqualTo(new[] { ground, upstairs, MqttTopics.CompanionMap }));
+        Assert.That(client.Published.Where(message => message.Topic.StartsWith("espresense/map/"))
+            .Select(message => message.Topic), Is.EqualTo(new[] { ground, upstairs, "espresense/map/config" }));
         var initial = client.Published.Single(message => message.Topic == ground);
         Assert.That(initial.Retain, Is.True);
         Assert.That(initial.Payload, Is.Not.Empty);
@@ -131,7 +131,7 @@ public class MqttFloorPlanPublisherTests
             await connection.RefreshFloorPlanAsync();
         }
         await connection.RefreshFloorPlanAsync();
-        Assert.That(client.Subscribed.Count(topic => topic == MqttTopics.CompanionMapFloors), Is.EqualTo(1));
+        Assert.That(client.Subscribed.Count(topic => topic == "espresense/map/floor/+"), Is.EqualTo(1));
         Assert.That(client.Published.Where(message => message.Payload == null), Is.EqualTo(new[]
         {
             new FakeMqttClient.Publish(MqttTopics.CompanionMap, null, true),
@@ -198,7 +198,7 @@ public class MqttFloorPlanPublisherTests
         {
             PublishReason = message =>
             {
-                if (message.Topic.StartsWith("espresense/companion/map/")) attempts.Enqueue(message.Topic);
+                if (message.Topic.StartsWith("espresense/map/")) attempts.Enqueue(message.Topic);
                 if (message.Topic != upstairs || rejected) return MqttClientPublishReasonCode.Success;
                 rejected = true;
                 if (timeout) throw new OperationCanceledException("Simulate the publish deadline expiring");
