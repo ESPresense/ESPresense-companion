@@ -1,9 +1,6 @@
 using System.Globalization;
-using System.Security.Cryptography;
-using System.Text.Json;
 using System.Xml.Linq;
 using ESPresense.Models;
-using ESPresense.Utils;
 using MQTTnet;
 using MQTTnet.Protocol;
 
@@ -17,8 +14,6 @@ internal sealed class MqttFloorPlanPublisher(Func<Config?> readConfig, ILogger l
     private int _session;
     private bool _needsReconciliation;
     private bool _retryScheduled;
-    private string? _lastManifest;
-    private bool _manifestPublished;
 
     internal TimeSpan RetainedReadWindow { get; init; } = TimeSpan.FromSeconds(1);
     internal TimeSpan RetryDelay { get; init; } = TimeSpan.FromSeconds(1);
@@ -41,7 +36,6 @@ internal sealed class MqttFloorPlanPublisher(Func<Config?> readConfig, ILogger l
                     _session++;
                     _needsReconciliation = true;
                     _retryScheduled = false;
-                    _manifestPublished = false;
                 }
                 if (!ReferenceEquals(_sessionClient, client)) return;
                 if (await TryPublishAsync(client, cancellationToken).ConfigureAwait(false) || _retryScheduled) return;
@@ -100,7 +94,7 @@ internal sealed class MqttFloorPlanPublisher(Func<Config?> readConfig, ILogger l
             if (config?.Mqtt == null || MqttReadOnly.IsReadOnly(config.Mqtt))
                 return true;
 
-            var (manifest, floors) = Build(config);
+            var floors = Build(config);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(TimeSpan.FromSeconds(5));
             var token = deadline.Token;
@@ -121,19 +115,6 @@ internal sealed class MqttFloorPlanPublisher(Func<Config?> readConfig, ILogger l
                 if (!await PublishRetainedAsync(client, topic, payload, token).ConfigureAwait(false)) return false;
                 _publishedFloors[topic] = payload;
             }
-            // The index names exact floor revisions. Publish it only after the images are retained.
-            if (!_manifestPublished || manifest != _lastManifest)
-            {
-                _manifestPublished = false;
-                if (await PublishRetainedAsync(client, MqttTopics.CompanionMap, manifest, token).ConfigureAwait(false))
-                {
-                    _lastManifest = manifest;
-                    _manifestPublished = true;
-                }
-                else if (manifest != null) return false;
-            }
-
-            // Even if the broker refuses to clear the index, attempt to remove the images when disabled.
             var cleared = true;
             foreach (var topic in _publishedFloors.Keys.Where(topic => !floors.ContainsKey(topic)).ToArray())
             {
@@ -142,7 +123,7 @@ internal sealed class MqttFloorPlanPublisher(Func<Config?> readConfig, ILogger l
                 if (await PublishRetainedAsync(client, topic, null, token).ConfigureAwait(false)) _publishedFloors.Remove(topic);
                 else cleared = false;
             }
-            return _manifestPublished && cleared;
+            return cleared;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -165,42 +146,26 @@ internal sealed class MqttFloorPlanPublisher(Func<Config?> readConfig, ILogger l
         return result.IsSuccess;
     }
 
-    internal static (string? Manifest, Dictionary<string, string> Floors) Build(Config config)
+    internal static Dictionary<string, string> Build(Config config)
     {
         var map = config.Map ?? new ConfigMap();
-        var floors = (config.Floors ?? []).Where(floor => floor.Publish)
-            .Select(floor => BuildFloor(floor, map, config.Nodes ?? []))
-            .OfType<FloorImage>().OrderBy(floor => floor.Id, StringComparer.Ordinal).ToArray();
         var payloads = new Dictionary<string, string>(StringComparer.Ordinal);
-        var index = new List<FloorRevision>();
-        foreach (var floor in floors)
+        foreach (var floor in config.Floors ?? [])
         {
-            var topic = MqttTopics.CompanionMapFloor(floor.Id);
-            if (payloads.ContainsKey(topic)) continue;
-            var revision = Revision(JsonSerializer.SerializeToUtf8Bytes(floor, JsonDefaults.Web));
-            payloads.Add(topic, JsonSerializer.Serialize(new { version = 2, revision, floor }, JsonDefaults.Web));
-            index.Add(new FloorRevision(floor.Id, revision));
+            if (!floor.Publish) continue;
+            var svg = BuildFloor(floor, map, config.Nodes ?? []);
+            if (svg != null) payloads.TryAdd(MqttTopics.CompanionMapFloor(floor.GetId()), svg);
         }
-        if (index.Count == 0) return (null, payloads);
-        var mapRevision = Revision(JsonSerializer.SerializeToUtf8Bytes(index, JsonDefaults.Web));
-        var manifest = JsonSerializer.Serialize(new { version = 2, revision = mapRevision, floors = index }, JsonDefaults.Web);
-        return (manifest, payloads);
+        return payloads;
     }
 
-    private static string Revision(byte[] json) => Convert.ToHexString(SHA256.HashData(json)).ToLowerInvariant();
-
-    private sealed record FloorRevision(string Id, string Revision);
-    private sealed record Bounds(double MinX, double MinY, double MaxX, double MaxY, bool FlipX, bool FlipY);
-    private sealed record RoomLabel(string Id, string? Name);
-    private sealed record FloorImage(string Id, string? Name, Bounds Bounds, int Width, int Height, string Svg, RoomLabel[] Rooms);
-
-    private static FloorImage? BuildFloor(ConfigFloor floor, ConfigMap map, ConfigNode[] nodes)
+    private static string? BuildFloor(ConfigFloor floor, ConfigMap map, ConfigNode[] nodes)
     {
         var rooms = (floor.Rooms ?? []).Select(room => new
         {
-            Label = new RoomLabel(room.GetId(), room.Name),
+            Id = room.GetId(), room.Name,
             Points = (room.Points ?? []).Where(ValidPoint).ToArray()
-        }).Where(room => room.Points.Length >= 3).OrderBy(room => room.Label.Id, StringComparer.Ordinal).ToArray();
+        }).Where(room => room.Points.Length >= 3).OrderBy(room => room.Id, StringComparer.Ordinal).ToArray();
         var floorId = floor.GetId();
         var receivers = nodes.Where(node => ValidPoint(node.Point) &&
             (node.Floors == null || node.Floors.Contains(floorId, StringComparer.OrdinalIgnoreCase)))
@@ -223,6 +188,10 @@ internal sealed class MqttFloorPlanPublisher(Func<Config?> readConfig, ILogger l
         var height = Math.Max(1, (int)Math.Round(size * (spanY / Math.Max(spanX, spanY))));
         XNamespace ns = "http://www.w3.org/2000/svg";
         var svg = new XElement(ns + "svg", new XAttribute("width", width), new XAttribute("height", height),
+            new XAttribute("data-name", floor.Name ?? floorId),
+            new XAttribute("data-min-x", minX), new XAttribute("data-min-y", minY),
+            new XAttribute("data-max-x", maxX), new XAttribute("data-max-y", maxY),
+            new XAttribute("data-flip-x", map.FlipX), new XAttribute("data-flip-y", map.FlipY),
             new XAttribute("viewBox", $"0 0 {width} {height}"), new XAttribute("preserveAspectRatio", "none"));
         svg.Add(new XElement(ns + "rect", new XAttribute("width", width), new XAttribute("height", height),
             new XAttribute("fill", "#f4f6f5")));
@@ -232,6 +201,7 @@ internal sealed class MqttFloorPlanPublisher(Func<Config?> readConfig, ILogger l
         {
             var polygon = string.Join(" ", room.Points.Select(point => $"{X(point[0])},{Y(point[1])}"));
             svg.Add(new XElement(ns + "polygon", new XAttribute("points", polygon),
+                new XAttribute("data-room", room.Id), new XAttribute("data-name", room.Name ?? room.Id),
                 new XAttribute("fill", "#d7e5df"), new XAttribute("stroke", "#36584c"),
                 new XAttribute("stroke-width", 2), new XAttribute("stroke-linejoin", "round")));
         }
@@ -239,8 +209,7 @@ internal sealed class MqttFloorPlanPublisher(Func<Config?> readConfig, ILogger l
             svg.Add(new XElement(ns + "circle", new XAttribute("cx", X(receiver.Point![0])),
                 new XAttribute("cy", Y(receiver.Point![1])), new XAttribute("r", 5),
                 new XAttribute("fill", "#36584c")));
-        return new FloorImage(floorId, floor.Name, new Bounds(minX, minY, maxX, maxY, map.FlipX, map.FlipY),
-            width, height, svg.ToString(SaveOptions.DisableFormatting), rooms.Select(room => room.Label).ToArray());
+        return svg.ToString(SaveOptions.DisableFormatting);
     }
 
     private static bool ValidPoint(double[]? point) =>

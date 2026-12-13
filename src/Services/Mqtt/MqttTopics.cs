@@ -10,7 +10,6 @@ internal static class MqttTopics
 
     /// <summary>Retained companion availability ("online"/"offline"); also the last-will topic.</summary>
     public const string CompanionStatus = "espresense/companion/status";
-    public const string CompanionMap = "espresense/map/config";
     public const string CompanionMapFloorPrefix = "espresense/map/floor/";
     public const string CompanionMapFloors = CompanionMapFloorPrefix + "+";
     public static string CompanionMapFloor(string floorId) => CompanionMapFloorPrefix + Uri.EscapeDataString(floorId);

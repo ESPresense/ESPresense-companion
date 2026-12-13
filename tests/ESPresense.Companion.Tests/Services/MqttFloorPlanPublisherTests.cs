@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Text.Json;
 using System.Xml.Linq;
 using ESPresense.Models;
 using ESPresense.Services;
@@ -27,42 +26,24 @@ public class MqttFloorPlanPublisherTests
         new(() => config, NullLogger.Instance) { RetainedReadWindow = TimeSpan.Zero, RetryDelay = TimeSpan.FromMilliseconds(10) };
 
     [Test]
-    public void SnapshotContainsStandaloneFloorImagesAndRevisionChangesWithGeometry()
+    public void FloorTopicsContainStandaloneSvgWithMetricBoundsAndEscapedNames()
     {
         var config = Setup();
         config.Floors[1].Id = "up/stairs#2";
-        var (manifest, payloads) = MqttFloorPlanPublisher.Build(config);
-        using var json = JsonDocument.Parse(manifest!);
-        var root = json.RootElement;
-        Assert.That(root.GetProperty("version").GetInt32(), Is.EqualTo(2));
+        var payloads = MqttFloorPlanPublisher.Build(config);
         Assert.That(payloads.Keys, Is.EquivalentTo(new[]
         {
             "espresense/map/floor/ground", "espresense/map/floor/up%2Fstairs%232"
         }));
-        using var floorReport = JsonDocument.Parse(payloads[MqttTopics.CompanionMapFloor("ground")]);
-        Assert.That(floorReport.RootElement.GetProperty("revision").GetString(),
-            Is.EqualTo(root.GetProperty("floors")[0].GetProperty("revision").GetString()));
-        var floor = floorReport.RootElement.GetProperty("floor");
-        var bounds = floor.GetProperty("bounds");
-        Assert.That(bounds.GetProperty("minX").GetDouble(), Is.LessThan(0));
-        Assert.That(bounds.GetProperty("maxY").GetDouble(), Is.GreaterThan(10));
-        Assert.That(bounds.GetProperty("flipY").GetBoolean(), Is.True);
-        Assert.That(floor.GetProperty("rooms")[0].GetProperty("id").GetString(), Is.EqualTo("hall"));
-        var svg = XElement.Parse(floor.GetProperty("svg").GetString()!);
-        XNamespace expected = "http://www.w3.org/2000/svg";
-        Assert.That(svg.Name, Is.EqualTo(expected + "svg"));
-        Assert.That(svg.Elements(expected + "polygon").Count(), Is.EqualTo(1));
-        Assert.That(svg.Elements(expected + "circle").Count(), Is.EqualTo(1));
-        Assert.That(root.GetProperty("floors").GetArrayLength(), Is.EqualTo(2));
-        Assert.That(MqttFloorPlanPublisher.Build(config).Manifest, Is.EqualTo(manifest));
-
-        config.Floors[0].Rooms![0].Points![0][0] = 0.5;
-        var updated = MqttFloorPlanPublisher.Build(config);
-        using var updatedIndex = JsonDocument.Parse(updated.Manifest!);
-        Assert.That(updatedIndex.RootElement.GetProperty("revision").GetString(),
-            Is.Not.EqualTo(root.GetProperty("revision").GetString()));
-        var upstairs = MqttTopics.CompanionMapFloor("up/stairs#2");
-        Assert.That(updated.Floors[upstairs], Is.EqualTo(payloads[upstairs]));
+        var svg = XElement.Parse(payloads["espresense/map/floor/ground"]);
+        XNamespace ns = "http://www.w3.org/2000/svg";
+        Assert.That(svg.Name, Is.EqualTo(ns + "svg"));
+        Assert.That((string?)svg.Attribute("data-name"), Is.EqualTo("Ground & first"));
+        Assert.That((double)svg.Attribute("data-min-x")!, Is.LessThan(0));
+        Assert.That((double)svg.Attribute("data-max-y")!, Is.GreaterThan(10));
+        Assert.That((bool)svg.Attribute("data-flip-y")!, Is.True);
+        Assert.That((string?)svg.Elements(ns + "polygon").Single().Attribute("data-room"), Is.EqualTo("hall"));
+        Assert.That(svg.Elements(ns + "circle").Count(), Is.EqualTo(1));
     }
 
     [Test]
@@ -77,7 +58,7 @@ public class MqttFloorPlanPublisherTests
         var upstairs = MqttTopics.CompanionMapFloor("upstairs");
         await connection.GetClientAsync();
         Assert.That(client.Published.Where(message => message.Topic.StartsWith("espresense/map/"))
-            .Select(message => message.Topic), Is.EqualTo(new[] { ground, upstairs, "espresense/map/config" }));
+            .Select(message => message.Topic), Is.EqualTo(new[] { ground, upstairs }));
         var initial = client.Published.Single(message => message.Topic == ground);
         Assert.That(initial.Retain, Is.True);
         Assert.That(initial.Payload, Is.Not.Empty);
@@ -88,19 +69,16 @@ public class MqttFloorPlanPublisherTests
         config.Floors[0].Rooms![0].Points![0][0] = 0.5;
         await connection.RefreshFloorPlanAsync();
         var changes = client.Published.Skip(count).ToArray();
-        Assert.That(changes.Select(message => message.Topic), Is.EqualTo(new[] { ground, MqttTopics.CompanionMap }));
+        Assert.That(changes.Select(message => message.Topic), Is.EqualTo(new[] { ground }));
         Assert.That(changes[0].Payload, Is.Not.EqualTo(initial.Payload));
 
         config.Floors[1].Publish = false;
         await connection.RefreshFloorPlanAsync();
-        using var index = JsonDocument.Parse(client.Published.Last(message => message.Topic == MqttTopics.CompanionMap).Payload!);
-        Assert.That(index.RootElement.GetProperty("floors").EnumerateArray().Select(entry => entry.GetProperty("id").GetString()),
-            Is.EqualTo(new[] { "ground" }));
         config.Floors[0].Publish = false;
         await connection.RefreshFloorPlanAsync();
-        Assert.That(client.Published.TakeLast(4).Select(message => (message.Topic, message.Payload == null)), Is.EqualTo(new[]
+        Assert.That(client.Published.TakeLast(2).Select(message => (message.Topic, message.Payload == null)), Is.EqualTo(new[]
         {
-            (MqttTopics.CompanionMap, false), (upstairs, true), (MqttTopics.CompanionMap, true), (ground, true)
+            (upstairs, true), (ground, true)
         }));
         Assert.That(client.ConnectCalls, Is.EqualTo(1));
     }
@@ -128,7 +106,6 @@ public class MqttFloorPlanPublisherTests
         Assert.That(client.Subscribed.Count(topic => topic == "espresense/map/floor/+"), Is.EqualTo(1));
         Assert.That(client.Published.Where(message => message.Payload == null), Is.EqualTo(new[]
         {
-            new FakeMqttClient.Publish(MqttTopics.CompanionMap, null, true),
             new FakeMqttClient.Publish(oldFloorTopic, null, true)
         }));
     }
@@ -138,13 +115,14 @@ public class MqttFloorPlanPublisherTests
     public async Task AppliesRefreshRequestedWhileInitialMapPublicationIsInFlight(bool disablePublishing)
     {
         var config = Setup();
-        var initialPayload = MqttFloorPlanPublisher.Build(config).Manifest;
+        var ground = MqttTopics.CompanionMapFloor("ground");
+        var initialPayload = MqttFloorPlanPublisher.Build(config)[ground];
         var publisher = Publisher(config);
         var publishStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var acknowledgePublish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var client = new FakeMqttClient
         {
-            PublishGate = (topic, cancellationToken) => topic == MqttTopics.CompanionMap && publishStarted.TrySetResult()
+            PublishGate = (topic, cancellationToken) => topic == ground && publishStarted.TrySetResult()
                 ? acknowledgePublish.Task.WaitAsync(cancellationToken)
                 : Task.CompletedTask
         };
@@ -169,12 +147,12 @@ public class MqttFloorPlanPublisherTests
         }
         await connecting.WaitAsync(timeout);
 
-        var latestPayload = disablePublishing ? null : MqttFloorPlanPublisher.Build(config).Manifest;
-        var maps = client.Published.Where(message => message.Topic == MqttTopics.CompanionMap).ToArray();
+        var latestPayload = disablePublishing ? null : MqttFloorPlanPublisher.Build(config)[ground];
+        var maps = client.Published.Where(message => message.Topic == ground).ToArray();
         Assert.That(maps, Is.EqualTo(new[]
         {
-            new FakeMqttClient.Publish(MqttTopics.CompanionMap, initialPayload, true),
-            new FakeMqttClient.Publish(MqttTopics.CompanionMap, latestPayload, true)
+            new FakeMqttClient.Publish(ground, initialPayload, true),
+            new FakeMqttClient.Publish(ground, latestPayload, true)
         }));
         Assert.That(client.ConnectCalls, Is.EqualTo(1));
     }
@@ -203,15 +181,15 @@ public class MqttFloorPlanPublisherTests
             () => client, NullLogger.Instance, Publisher(config));
 
         await connection.GetClientAsync();
-        await WaitForPublishedAsync(client, message => message.Topic == MqttTopics.CompanionMap);
+        await WaitForPublishedAsync(client, message => message.Topic == upstairs);
 
-        Assert.That(attempts.ToArray(), Is.EqualTo(new[] { ground, upstairs, upstairs, MqttTopics.CompanionMap }));
+        Assert.That(attempts.ToArray(), Is.EqualTo(new[] { ground, upstairs, upstairs }));
         Assert.That(client.Subscribed.Count(topic => topic == MqttTopics.CompanionMapFloors), Is.EqualTo(1));
         Assert.That(client.ConnectCalls, Is.EqualTo(1));
     }
 
     [Test]
-    public async Task RetriesFailedIndexAndFloorClearsWithoutRepeatingCompletedClears()
+    public async Task RetriesFailedFloorClearsWithoutRepeatingCompletedClears()
     {
         var config = Setup();
         var clears = new ConcurrentQueue<string>();
@@ -237,7 +215,7 @@ public class MqttFloorPlanPublisherTests
         await connection.RefreshFloorPlanAsync();
         await WaitForPublishedAsync(client, message => message.Topic == upstairs && message.Payload == null);
 
-        Assert.That(clears.ToArray(), Is.EqualTo(new[] { MqttTopics.CompanionMap, ground, upstairs, MqttTopics.CompanionMap, upstairs }));
+        Assert.That(clears.ToArray(), Is.EqualTo(new[] { ground, upstairs, upstairs }));
         Assert.That(client.ConnectCalls, Is.EqualTo(1));
     }
 
@@ -270,7 +248,6 @@ public class MqttFloorPlanPublisherTests
             () => client, NullLogger.Instance, publisher);
         await connection.GetClientAsync();
         var upstairsImage = retained[upstairs];
-        var originalIndex = retained[MqttTopics.CompanionMap];
 
         config.Floors = [floors[0]];
         await connection.RefreshFloorPlanAsync();
@@ -280,7 +257,6 @@ public class MqttFloorPlanPublisherTests
         await connection.RefreshFloorPlanAsync();
 
         Assert.That(retained.GetValueOrDefault(upstairs), Is.EqualTo(upstairsImage));
-        Assert.That(retained[MqttTopics.CompanionMap], Is.EqualTo(originalIndex));
     }
 
     [Test]
