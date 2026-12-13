@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using ESPresense.Models;
+using ESPresense.Utils;
 using MathNet.Spatial.Euclidean;
 
 namespace ESPresense.Services;
@@ -11,13 +12,15 @@ namespace ESPresense.Services;
 /// <param name="PreviousState">The accepted state before <paramref name="State"/>, for explanations.</param>
 /// <param name="StateChanged">When <paramref name="State"/> was accepted.</param>
 /// <param name="AttributesPending">The last attributes publish failed, so the next report retries it.</param>
+/// <param name="AnchorFix">The calculated position used for the last published anchor error.</param>
 public sealed record ReportedDeviceState(
     string? State = null,
     Point3D? Location = null,
     string? BestScenario = null,
     string? PreviousState = null,
     DateTime? StateChanged = null,
-    bool AttributesPending = false);
+    bool AttributesPending = false,
+    Point3D? AnchorFix = null);
 
 public interface IDeviceStatePublisher
 {
@@ -27,7 +30,8 @@ public interface IDeviceStatePublisher
     /// <list type="bullet">
     /// <item>The state is sent when it differs from the last state the broker accepted.</item>
     /// <item>The attributes are sent when the report has a location and
-    /// <paramref name="locationChanged"/>, the state changed, or the last attributes publish failed.</item>
+    /// <paramref name="locationChanged"/>, the state changed, or the last attributes publish failed.
+    /// Removing an anchor without a replacement position also clears the retained error.</item>
     /// </list>
     /// </summary>
     /// <param name="locationChanged">The caller's view that the position moved since it was last reported.</param>
@@ -63,12 +67,16 @@ public class DeviceStatePublisher(IMqttCoordinator mqtt) : IDeviceStatePublisher
             last = Remember(device, last with { State = report.State, PreviousState = last.State, StateChanged = DateTime.UtcNow });
 
         var attributes = report.AttributesJson();
+        // An unanchored device with no position normally sends no attributes. Replace any
+        // retained anchor error with the last sighting until a new position is available.
+        if (attributes == null && last.AnchorFix != null && device.LastSeen is { } seen)
+            attributes = MqttPayloads.LastSeen(seen);
         if (attributes == null || !(locationChanged || stateChanged || last.AttributesPending))
             return false;
 
         var sent = await mqtt.TryEnqueueAsync(MqttTopics.DeviceAttributes(device.Id), attributes, retain: true);
         Remember(device, sent
-            ? last with { Location = report.Location, BestScenario = report.BestScenario, AttributesPending = false }
+            ? last with { Location = report.Location, BestScenario = report.BestScenario, AnchorFix = report.AnchorFix, AttributesPending = false }
             : last with { AttributesPending = true });
         return sent;
     }

@@ -68,6 +68,21 @@ images. Companion uses its broker read access to `espresense/map/floor/+`
 to discover stale floor topics on startup. A read-only instance leaves the
 retained maps alone. Device estimates continue on their existing topics.
 
+## Measuring anchor accuracy over MQTT
+
+For a tracked anchor, `espresense/companion/{id}/attributes` includes `error` in metres.
+It is the 3D distance between the normal filtered position and the configured anchor.
+The reported coordinates, room and floor stay pinned to the anchor.
+
+```json
+{"source_type":"espresense","x":3.0,"y":4.0,"z":1.0,"confidence":100,"best_scenario":"Anchored","last_seen":"2026-01-02T03:04:05Z","error":0.42}
+```
+
+An exact match gives `0`. The field is absent for unanchored devices, fallback positions
+and missing fixes. Attributes update when the calculated position moves at least 10 cm
+from the last report or when a fix appears or disappears. For an independent check,
+turn off **Use for calibration** on the reference tag.
+
 ## Need Help?
 - Join our [Discord Community](https://discord.gg/jbqmn7V6n6)
 - Check the [Troubleshooting Guide](https://espresense.com/companion/troubleshooting)
