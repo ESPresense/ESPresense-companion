@@ -76,7 +76,7 @@ public sealed record DeviceExplanation(
         var links = device.Nodes.Values.Where(dn => dn.Node != null).OrderBy(dn => dn.Distance).ToArray();
         var best = device.BestScenario;
 
-        // Anchored devices skip the locators, so whatever their scenarios hold is not why they're here
+        // For anchors the scenarios measure error, not the reported position or room.
         var scenarios = device.IsAnchored
             ? []
             : device.Scenarios.OrderByDescending(s => s.Probability).ThenByDescending(s => s.Confidence).ToArray();
@@ -107,7 +107,7 @@ public sealed record DeviceExplanation(
         var hints = new List<string>();
         var heard = links.Count(dn => dn.Current);
 
-        if (device.IsAnchored) hints.Add("Anchored: the position comes from the anchor, so the locators don't run.");
+        if (device.IsAnchored) hints.Add("The anchor sets the reported position. Companion uses the calculated position to measure error.");
         else if (heard == 0) hints.Add("No node hears this device right now.");
         else if (!device.Track) hints.Add($"Heard by {heard} node(s), but not tracked, so the locators don't run. Add it to devices: in the config to locate it.");
         else if (best == null) hints.Add($"Heard by {heard} node(s), but no locator has produced a position yet.");
