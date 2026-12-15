@@ -56,7 +56,6 @@ public class Scenario(Config? config, ILocate locator, string? name)
         NadarayaWatsonMultilateralizer => "Nadaraya-Watson",
         MultiFloorMultilateralizer => "MultiFloor",
         NearestNode => "Nearest Node",
-        AnchorLocator => "Anchored",
         _ => Locator.GetType().Name
     };
 

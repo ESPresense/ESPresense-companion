@@ -1,177 +1,185 @@
+using System.Text.Json;
+using ESPresense.Controllers;
 using ESPresense.Models;
 using ESPresense.Services;
 using MathNet.Spatial.Euclidean;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
 namespace ESPresense.Companion.Tests.Models;
 
 public class StateAnchorTests
 {
-    private State _state;
-    private string _configDir;
-    private ConfigLoader _configLoader;
-    private NodeTelemetryStore _nodeTelemetryStore;
-    private Mock<IMqttCoordinator> _mockMqttCoordinator;
-    private DeviceSettingsStore _deviceSettingsStore;
+    private readonly Point3D _reference = new(3, 4, 12);
+    private readonly List<(string Topic, string? Payload)> _sent = [];
+    private readonly Mock<IDeviceHistoryWriter> _history = new();
+    private State _state = null!;
+    private Device _device = null!;
+    private MultiScenarioLocator _locator = null!;
+    private DeviceStatePublisher _publisher = null!;
+    private const string StateTopic = "espresense/companion/test:anchor";
+    private const string Attributes = StateTopic + "/attributes";
 
     [SetUp]
-    public async Task Setup()
+    public void SetUp()
     {
-        _mockMqttCoordinator = new Mock<IMqttCoordinator>();
-        _configDir = Path.Combine(TestContext.CurrentContext.WorkDirectory, "cfg", Guid.NewGuid().ToString());
-        Directory.CreateDirectory(_configDir);
+        _sent.Clear();
+        var mqtt = new Mock<IMqttCoordinator>();
+        mqtt.Setup(m => m.TryEnqueueAsync(It.IsAny<string>(), It.IsAny<string?>(), true))
+            .Callback<string, string?, bool>((t, p, _) => _sent.Add((t, p)))
+            .ReturnsAsync(true);
+        _state = new State(new ConfigLoader(""), new NodeTelemetryStore(mqtt.Object));
+        // Equal ranges put the calculated position at the origin.
+        _state.Apply(new Config
+        {
+            Locators = new ConfigLocators { NadarayaWatson = new() { Enabled = true }, NearestNode = new() { Enabled = true } },
+            Floors = [new ConfigFloor { Id = "floor", Name = "Floor", Bounds = [[-5, -5, -1], [10, 10, 15]] }],
+            Nodes =
+            [
+                new ConfigNode { Id = "a", Point = [-1, -1, 0] },
+                new ConfigNode { Id = "b", Point = [1, 0, 0] },
+                new ConfigNode { Id = "c", Point = [0, 1, 0] }
+            ]
+        });
+        _device = new Device("test:anchor", null, TimeSpan.FromSeconds(30)) { Track = true, Calibrate = false };
+        _device.SetAnchor(new DeviceAnchor(_reference, _state.Floors["floor"], null));
+        foreach (var scenario in _state.GetScenarios(_device)) _device.Scenarios.Add(scenario);
+        foreach (var (id, node) in _state.Nodes)
+            _device.Nodes[id] = new DeviceToNode(_device, node) { Distance = 2, LastHit = DateTime.UtcNow };
 
-        _configLoader = new ConfigLoader(_configDir);
-        _nodeTelemetryStore = new NodeTelemetryStore(_mockMqttCoordinator.Object);
-        _state = new State(_configLoader, _nodeTelemetryStore);
-
-        // These tests build floors/nodes from Config; the constructor no longer loads, so load explicitly.
-        await _configLoader.LoadAsync();
-        _deviceSettingsStore = new DeviceSettingsStore(_mockMqttCoordinator.Object, _state);
+        _publisher = new DeviceStatePublisher(mqtt.Object);
+        _history.Invocations.Clear();
+        _locator = new MultiScenarioLocator(null!, _state, _publisher, _history.Object, new GlobalEventDispatcher(),
+            Mock.Of<ILeaseService>(), NullLogger<MultiScenarioLocator>.Instance);
     }
 
     [TearDown]
-    public async Task TearDown()
-    {
-        if (_configLoader != null)
-        {
-            await _configLoader.StopAsync(CancellationToken.None);
-            _configLoader.Dispose();
-        }
+    public void TearDown() => _locator.Dispose();
 
-        // Retry directory deletion in case of file locks (Windows-specific issue)
-        if (Directory.Exists(_configDir))
-        {
-            for (int i = 0; i < 5; i++)
-            {
-                try
-                {
-                    Directory.Delete(_configDir, recursive: true);
-                    break;
-                }
-                catch (IOException) when (i < 4)
-                {
-                    await Task.Delay(100);
-                    GC.Collect();
-                    GC.WaitForPendingFinalizers();
-                }
-            }
-        }
+    private JsonElement LastAttributes() => JsonSerializer.Deserialize<JsonElement>(_sent.Last(s => s.Topic == Attributes).Payload!);
+
+    [Test]
+    public async Task Solved_ReportsDistanceToFilteredPositionAndKeepsAnchor()
+    {
+        await _locator.ProcessDevice(_device);
+        var attributes = LastAttributes();
+
+        Assert.That(_device.CalculatedLocation, Is.EqualTo(new Point3D()));
+        Assert.That(_device.Location, Is.EqualTo(_reference));
+        Assert.That(_sent.Select(s => s.Topic), Is.EqualTo(new[] { StateTopic, Attributes }));
+        Assert.That(_sent[0].Payload, Is.EqualTo("Floor"));
+        Assert.That(attributes.GetProperty("x").GetDouble(), Is.EqualTo(3));
+        Assert.That(attributes.GetProperty("y").GetDouble(), Is.EqualTo(4));
+        Assert.That(attributes.GetProperty("z").GetDouble(), Is.EqualTo(12));
+        Assert.That(attributes.GetProperty("confidence").GetInt32(), Is.EqualTo(100));
+        Assert.That(attributes.GetProperty("best_scenario").GetString(), Is.EqualTo("Anchored"));
+        Assert.That(attributes.GetProperty("error").GetDouble(), Is.EqualTo(13));
+        Assert.That(attributes.GetProperty("last_seen").GetDateTime(), Is.EqualTo(_device.Nodes.Values.Max(n => n.LastHit)));
+        _history.VerifyNoOtherCalls();
+
+        _sent.Clear();
+        await _locator.ProcessDevice(_device);
+        Assert.That(_sent, Is.Empty);
     }
 
     [Test]
-    public void GetScenarios_ReturnsAnchorScenarioForAnchoredDevice()
+    public async Task MovingAnchor_DoesNotSeedFilterAndZeroErrorIsExplicit()
     {
-        // Arrange
-        var device = new Device("test-device", null, TimeSpan.FromSeconds(30));
-        var anchorLocation = new Point3D(1.5, 2.5, 0.5);
-        var anchor = new DeviceAnchor(anchorLocation, null, null);
-        device.SetAnchor(anchor);
+        await _locator.ProcessDevice(_device);
+        _sent.Clear();
+        _device.SetAnchor(new DeviceAnchor(new Point3D(), _state.Floors["floor"], null));
+        await _locator.ProcessDevice(_device);
 
-        // Act
-        var scenarios = _state.GetScenarios(device).ToList();
-
-        // Assert
-        Assert.That(scenarios, Has.Count.EqualTo(1));
-        var scenario = scenarios[0];
-        Assert.That(scenario.Name, Is.EqualTo("Anchored"));
-        Assert.That(scenario.Confidence, Is.EqualTo(100));
-        Assert.That(scenario.Floor, Is.EqualTo(anchor.Floor));
-        Assert.That(scenario.Room, Is.EqualTo(anchor.Room));
+        Assert.That(_sent.Single().Topic, Is.EqualTo(Attributes));
+        Assert.That(LastAttributes().GetProperty("error").GetDouble(), Is.Zero);
     }
 
     [Test]
-    public void GetScenarios_ReturnsRegularScenariosForNonAnchoredDevice()
+    public async Task CalculatedMovement_AccumulatesFromLastSuccessfulReport()
     {
-        // Arrange
-        var device = new Device("test-device", null, TimeSpan.FromSeconds(30));
-        // Don't set an anchor
+        await _locator.ProcessDevice(_device);
+        _sent.Clear();
+        var first = _publisher.Reported(_device);
+        _publisher.Remember(_device, first with { AnchorFix = new Point3D(0.05, 0, 0) });
+        await _locator.ProcessDevice(_device);
+        Assert.That(_sent, Is.Empty);
 
-        // Act
-        var scenarios = _state.GetScenarios(device).ToList();
-
-        // Assert
-        Assert.That(scenarios, Has.Count.GreaterThan(0));
-        Assert.That(scenarios.All(s => s.Name != "Anchored"), Is.True);
+        _publisher.Remember(_device, first with { AnchorFix = new Point3D(0.11, 0, 0) });
+        await _locator.ProcessDevice(_device);
+        Assert.That(_sent.Single().Topic, Is.EqualTo(Attributes));
+        Assert.That(_publisher.Reported(_device).AnchorFix, Is.EqualTo(_device.CalculatedLocation));
     }
 
     [Test]
-    public void GetScenarios_AnchorScenarioUsesAnchorLocator()
+    public async Task FallbackClearsErrorAndRegainingFixRestoresItWithoutStateChanges()
     {
-        // Arrange
-        var device = new Device("test-device", null, TimeSpan.FromSeconds(30));
-        var anchorLocation = new Point3D(2.0, 3.0, 1.0);
-        var anchor = new DeviceAnchor(anchorLocation, null, null);
-        device.SetAnchor(anchor);
+        await _locator.ProcessDevice(_device);
+        _sent.Clear();
+        _device.Nodes["a"].LastHit = null;
+        await _locator.ProcessDevice(_device);
+        Assert.That(_sent.Single().Topic, Is.EqualTo(Attributes));
+        Assert.That(LastAttributes().TryGetProperty("error", out _), Is.False);
 
-        // Act
-        var scenarios = _state.GetScenarios(device).ToList();
-        var scenario = scenarios[0];
-
-        // Locate should set the device to the anchor location
-        var moved = scenario.Locate();
-
-        // Assert
-        Assert.That(scenario.Location, Is.EqualTo(anchorLocation));
-        Assert.That(scenario.Confidence, Is.EqualTo(100));
-        Assert.That(moved, Is.True); // Should have moved from null to anchor location
+        _device.Nodes["a"].LastHit = DateTime.UtcNow;
+        await _locator.ProcessDevice(_device);
+        Assert.That(_sent.Select(s => s.Topic), Is.EqualTo(new[] { Attributes, Attributes }));
+        Assert.That(LastAttributes().GetProperty("error").GetDouble(), Is.EqualTo(_device.CalculatedLocation!.Value.DistanceTo(_reference)));
     }
 
     [Test]
-    public void GetScenarios_AnchorScenarioWithFloorAndRoom()
+    public async Task SilentAnchor_ReportsNotHomeAndRemovesError()
     {
-        // Arrange
-        var device = new Device("test-device", null, TimeSpan.FromSeconds(30));
-        var anchorLocation = new Point3D(1.0, 1.0, 0.0);
+        await _locator.ProcessDevice(_device);
+        _sent.Clear();
+        foreach (var n in _device.Nodes.Values) n.LastHit = DateTime.UtcNow.AddMinutes(-1);
+        await _locator.ProcessDevice(_device);
 
-        // Create floor and room using their Update methods
-        var floor = new Floor();
-        var configFloor = new ConfigFloor
-        {
-            Id = "test_floor",
-            Name = "Test Floor",
-            Bounds = new double[][]
-            {
-                new double[] { -10, -10, -10 },  // Min bounds
-                new double[] { 10, 10, 10 }      // Max bounds
-            }
-        };
-        floor.Update(_configLoader.Config!, configFloor);
+        Assert.That(_sent[0], Is.EqualTo((StateTopic, "not_home")));
+        Assert.That(LastAttributes().TryGetProperty("error", out _), Is.False);
+        Assert.That(_device.Location, Is.EqualTo(_reference));
+    }
 
-        var room = new Room();
-        var configRoom = new ConfigRoom
-        {
-            Id = "test_room",
-            Name = "Test Room",
-            Points = new double[][]
-            {
-                new double[] { 0, 0 },
-                new double[] { 5, 0 },
-                new double[] { 5, 5 },
-                new double[] { 0, 5 }
-            }
-        };
-        room.Update(_configLoader.Config!, floor, configRoom);
+    [Test]
+    public async Task UnknownAnchorRoomAndFloor_DoNotInheritTheCalculatedPlace()
+    {
+        _device.SetAnchor(new DeviceAnchor(_reference, null, null));
+        await _locator.ProcessDevice(_device);
 
-        // Add room to floor's Rooms dictionary
-        floor.Rooms[room.Id] = room;
+        Assert.That(_device.BestScenario!.Floor, Is.Not.Null);
+        Assert.That(_device.Floor, Is.Null);
+        Assert.That(_device.Room, Is.Null);
+        Assert.That(_sent[0], Is.EqualTo((StateTopic, "not_home")));
+        Assert.That(LastAttributes().GetProperty("error").GetDouble(), Is.EqualTo(13));
+    }
 
-        // Add floor to State so AnchorLocator can find it
-        _state.Floors[floor.Id] = floor;
+    [Test]
+    public async Task Unanchoring_RepublishesOrdinaryAttributesEvenIfNothingMoved()
+    {
+        await _locator.ProcessDevice(_device);
+        _sent.Clear();
+        _device.SetAnchor(null);
+        await _locator.ProcessDevice(_device);
 
-        var anchor = new DeviceAnchor(anchorLocation, floor, room);
-        device.SetAnchor(anchor);
+        Assert.That(_sent.Single().Topic, Is.EqualTo(Attributes));
+        Assert.That(LastAttributes().TryGetProperty("error", out _), Is.False);
+        Assert.That(_device.Location, Is.EqualTo(_device.CalculatedLocation));
+        Assert.That(LastAttributes().GetProperty("best_scenario").GetString(), Is.EqualTo("Floor"));
+    }
 
-        // Act
-        var scenarios = _state.GetScenarios(device).ToList();
-        Assert.That(scenarios, Has.Count.EqualTo(1));
+    [Test]
+    public async Task UnanchoringWithoutANewPosition_ReplacesRetainedErrorWithLastSeen()
+    {
+        await _locator.ProcessDevice(_device);
+        var seen = _device.LastSeen;
+        _sent.Clear();
+        _device.SetAnchor(null);
+        foreach (var node in _device.Nodes.Values) node.LastHit = null;
+        foreach (var scenario in _device.Scenarios) scenario.LastHit = null;
+        await _locator.ProcessDevice(_device);
 
-        var scenario = scenarios[0];
-        // Locate() must be called to set Floor and Room
-        scenario.Locate();
-
-        // Assert
-        Assert.That(scenario.Floor, Is.EqualTo(floor));
-        Assert.That(scenario.Room, Is.EqualTo(room));
+        Assert.That(_sent[0], Is.EqualTo((StateTopic, "not_home")));
+        Assert.That(LastAttributes().EnumerateObject().Single().Name, Is.EqualTo("last_seen"));
+        Assert.That(LastAttributes().GetProperty("last_seen").GetDateTime(), Is.EqualTo(seen));
+        _history.VerifyNoOtherCalls();
     }
 }

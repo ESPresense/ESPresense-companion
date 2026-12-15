@@ -1,12 +1,13 @@
 ﻿using ESPresense.Models;
 using ESPresense.Controllers;
 using ESPresense.Events;
+using MathNet.Spatial.Euclidean;
 
 namespace ESPresense.Services;
 
 /// <summary>
 /// Background service that, each time a <see cref="Device"/> surfaces from the tracker pipeline:
-///   1. Fuses its scenarios (<see cref="ScenarioFusion.Update"/>), unless it is anchored.
+///   1. Fuses its scenarios (<see cref="ScenarioFusion.Update"/>), including for anchored devices.
 ///   2. Builds one <see cref="DeviceReport"/> for it.
 ///   3. Publishes the report (<see cref="IDeviceStatePublisher"/>).
 ///   4. When the attributes went out: raises OnDeviceChanged and, for located devices, records history.
@@ -24,33 +25,24 @@ public class MultiScenarioLocator(DeviceTracker dl,
     internal async Task ProcessDevice(Device device, CancellationToken ct = default)
     {
         var config = state.Config;
-        var now = DateTime.UtcNow;
-
-        Scenario? best = null;
-        bool locationChanged;
-        if (device.Anchor is { } anchor)
-        {
-            device.LastCalculated = now;
-            device.BestScenario = null;
-            // Becoming anchored (best_scenario turns "Anchored") or moving the anchor changes what HA shows.
-            var reported = publisher.Reported(device);
-            locationChanged = reported.Location != anchor.Location || reported.BestScenario != DeviceReport.AnchoredScenario;
-        }
-        else
-        {
-            var fusion = ScenarioFusion.Update(device, config?.Filtering ?? new ConfigFiltering(), now);
-            best = fusion.Best;
-            // A locator reporting a new position; the Kalman output drifts every pass, so it isn't compared.
-            locationChanged = fusion.Moved > 0;
-        }
-
-        var report = DeviceReport.From(device, best, config?.Gps);
+        var fusion = ScenarioFusion.Update(device, config?.Filtering ?? new ConfigFiltering(), DateTime.UtcNow);
+        var report = DeviceReport.From(device, fusion, config?.Gps);
+        var reported = publisher.Reported(device);
+        var wasAnchored = reported.BestScenario == DeviceReport.AnchoredScenario;
+        var locationChanged = device.IsAnchored
+            ? !wasAnchored || reported.Location != report.Location || FixChanged(reported.AnchorFix, report.AnchorFix)
+            : wasAnchored || fusion.Moved > 0;
         if (!await publisher.PublishAsync(device, report, locationChanged, ct)) return;
 
         globalEventDispatcher.OnDeviceChanged(device, false);
-        if (!device.IsAnchored)
-            await history.RecordAsync(device, best, ct);
+        if (!device.IsAnchored && report.Location != null)
+            await history.RecordAsync(device, fusion.Best, ct);
     }
+
+    // Match the locators' 10 cm movement threshold, measured from the last successful publish
+    // so small steps accumulate. Gaining or losing a fix must also set or clear the error.
+    private static bool FixChanged(Point3D? previous, Point3D? current) =>
+        previous is { } a && current is { } b ? a.DistanceTo(b) >= 0.1 : previous.HasValue != current.HasValue;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {

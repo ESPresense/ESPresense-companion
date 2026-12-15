@@ -52,6 +52,22 @@ public class ScenarioFusionTests
     }
 
     [Test]
+    public void SolvedFollowsTheFilterInputEvenWhenAnotherScenarioWinsTheRoom()
+    {
+        var device = NewDevice();
+        var position = Add(device, "position", new At(new Point3D(), 80));
+        var room = Add(device, "room", new At(new Point3D(), 40));
+        position.Trace = new LocatorTrace(LocatorOutcome.Solved, null, [], new Point3D());
+        room.Trace = new LocatorTrace(LocatorOutcome.Fallback, null, []);
+        position.Probability = 0.1;
+        room.Probability = 0.9;
+
+        var result = ScenarioFusion.Update(device, new ConfigFiltering(), DateTime.UtcNow);
+        Assert.That(result.Best, Is.SameAs(room));
+        Assert.That(result.Solved, Is.True);
+    }
+
+    [Test]
     public void NoCurrentScenario_HasNoBest_AndZeroWeight()
     {
         var device = NewDevice();

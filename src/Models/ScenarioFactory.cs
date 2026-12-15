@@ -60,16 +60,6 @@ public sealed class ScenarioFactory(State state, NodeTelemetryStore nts, ILogger
     {
         var config = state.Config;
 
-        // An anchored device is where its anchor says; the locators don't run.
-        if (device.IsAnchored && device.Anchor is { } anchor)
-        {
-            yield return new Scenario(config, new AnchorLocator(anchor.Location, anchor.Floor, anchor.Room, state.Floors.Values), "Anchored")
-            {
-                Confidence = 100
-            };
-            yield break;
-        }
-
         var enabled = Enabled(config);
         if (enabled.Count == 0)
         {
