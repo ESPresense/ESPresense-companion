@@ -12,6 +12,7 @@ export interface Room {
 }
 
 export interface Floor {
+	publish?: boolean;
 	id: string;
 	name: string;
 	bounds: number[][];

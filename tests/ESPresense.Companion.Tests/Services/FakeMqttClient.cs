@@ -29,8 +29,13 @@ internal sealed class FakeMqttClient : IMqttClient
     /// <summary>Awaited at the start of every ConnectAsync, to hold a connect in flight.</summary>
     public Func<Task>? ConnectGate;
 
+    /// <summary>Awaited before recording a publish to simulate a delayed broker acknowledgment.</summary>
+    public Func<string, CancellationToken, Task>? PublishGate;
+    public Func<MqttApplicationMessage, MqttClientPublishReasonCode>? PublishReason;
+
     /// <summary>Called after each subscribe, e.g. to deliver retained messages.</summary>
     public Func<string, Task>? OnSubscribed;
+    public Func<string, MqttClientSubscribeResultCode>? SubscribeReason;
 
     public bool IsConnected { get; private set; }
     public MqttClientOptions Options { get; private set; } = null!;
@@ -92,27 +97,42 @@ internal sealed class FakeMqttClient : IMqttClient
             : handlers(new MqttClientDisconnectedEventArgs(clientWasConnected, null!, reason, "", new List<MqttUserProperty>(), null!));
     }
 
-    public Task<MqttClientPublishResult> PublishAsync(MqttApplicationMessage applicationMessage, CancellationToken cancellationToken = default)
+    public async Task<MqttClientPublishResult> PublishAsync(MqttApplicationMessage applicationMessage, CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Disposed, this);
         if (!IsConnected) throw new MQTTnet.Exceptions.MqttClientNotConnectedException();
-        lock (_sync)
-            Published.Add(new Publish(applicationMessage.Topic, applicationMessage.Payload.IsEmpty ? null : applicationMessage.ConvertPayloadToString(), applicationMessage.Retain));
-        return Task.FromResult(new MqttClientPublishResult(null, MqttClientPublishReasonCode.Success, "", new List<MqttUserProperty>()));
+        if (PublishGate != null) await PublishGate(applicationMessage.Topic, cancellationToken);
+        var reason = PublishReason?.Invoke(applicationMessage) ?? MqttClientPublishReasonCode.Success;
+        var result = new MqttClientPublishResult(null, reason, "", new List<MqttUserProperty>());
+        if (result.IsSuccess)
+            lock (_sync)
+                Published.Add(new Publish(applicationMessage.Topic, applicationMessage.Payload.IsEmpty ? null : applicationMessage.ConvertPayloadToString(), applicationMessage.Retain));
+        return result;
+    }
+
+    public Publish[] PublishedSnapshot()
+    {
+        lock (_sync) return [.. Published];
     }
 
     public async Task<MqttClientSubscribeResult> SubscribeAsync(MqttClientSubscribeOptions options, CancellationToken cancellationToken = default)
     {
+        var results = new List<MqttClientSubscribeResultItem>();
         foreach (var filter in options.TopicFilters)
         {
             lock (_sync) Subscribed.Add(filter.Topic);
-            if (OnSubscribed != null) await OnSubscribed(filter.Topic);
+            var reason = SubscribeReason?.Invoke(filter.Topic) ?? MqttClientSubscribeResultCode.GrantedQoS0;
+            results.Add(new MqttClientSubscribeResultItem(filter, reason));
+            if (OnSubscribed != null && reason is (MqttClientSubscribeResultCode.GrantedQoS0 or
+                MqttClientSubscribeResultCode.GrantedQoS1 or MqttClientSubscribeResultCode.GrantedQoS2))
+                await OnSubscribed(filter.Topic);
         }
-        return new MqttClientSubscribeResult(0, new List<MqttClientSubscribeResultItem>(), "", new List<MqttUserProperty>());
+        return new MqttClientSubscribeResult(0, results, "", new List<MqttUserProperty>());
     }
 
     public Task<MqttClientUnsubscribeResult> UnsubscribeAsync(MqttClientUnsubscribeOptions options, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         lock (_sync) Unsubscribed.AddRange(options.TopicFilters);
         return Task.FromResult(new MqttClientUnsubscribeResult(0, new List<MqttClientUnsubscribeResultItem>(), "", new List<MqttUserProperty>()));
     }

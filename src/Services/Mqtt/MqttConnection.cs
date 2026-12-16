@@ -49,6 +49,7 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
     private readonly ConfigSource _getConfig;
     private readonly Func<IMqttClient> _createClient;
     private readonly ILogger _logger;
+    private readonly MqttFloorPlanPublisher? _floorPlan;
     private readonly SemaphoreSlim _initLock = new(1, 1);
     private readonly SemaphoreSlim _connectionLock = new(1, 1);
     private readonly object _reconnectSync = new();
@@ -82,12 +83,15 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
     //    client's DisconnectedAsync callback (MQTTnet thread) and the reconnect loop (thread pool).
     private int _configChangesSignalled;
     private int _configChangesApplied;
+    private int _floorPlanRefreshPending;
 
-    public MqttConnection(ConfigSource getConfig, Func<IMqttClient> createClient, ILogger? logger)
+    public MqttConnection(ConfigSource getConfig, Func<IMqttClient> createClient, ILogger? logger,
+        MqttFloorPlanPublisher? floorPlan = null)
     {
         _getConfig = getConfig;
         _createClient = createClient;
         _logger = logger ?? NullLogger.Instance;
+        _floorPlan = floorPlan;
     }
 
     /// <summary>Back-off between reconnect attempts of the background loop.</summary>
@@ -131,6 +135,31 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
 
         _logger.LogInformation("MQTT configuration changed");
         Interlocked.Increment(ref _configChangesSignalled);
+    }
+
+    internal Task RefreshFloorPlanAsync()
+    {
+        // Signal before checking for a client so a reload racing the first publish is either applied
+        // here or picked up by InitializeClientAsync after it exposes the connected client.
+        Interlocked.Exchange(ref _floorPlanRefreshPending, 1);
+        return PublishPendingFloorPlanAsync();
+    }
+
+    private Task PublishPendingFloorPlanAsync()
+    {
+        var client = _mqttClient;
+        return _floorPlan != null && client?.IsConnected == true && !ReconnectRequired &&
+               Interlocked.Exchange(ref _floorPlanRefreshPending, 0) != 0
+            ? _floorPlan.PublishAsync(client, reconnect: false, () => CanRetryFloorPlan(client), _shutdownCts.Token)
+            : Task.CompletedTask;
+    }
+
+    private bool? CanRetryFloorPlan(IMqttClient client)
+    {
+        if (!client.IsConnected) return false;
+        // A failed first publish can schedule a retry before InitializeClientAsync exposes the client.
+        var current = _mqttClient;
+        return current == null ? null : ReferenceEquals(current, client) && !ReconnectRequired;
     }
 
     private static bool HasChanged(ConfigMqtt? last, ConfigMqtt? config)
@@ -268,6 +297,10 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
                 throw;
             }
 
+            if (readOnlyReason == MqttReadOnly.Reason.None && _floorPlan != null)
+                await _floorPlan.PublishAsync(mqttClient, reconnect: true, () => CanRetryFloorPlan(mqttClient), _shutdownCts.Token)
+                    .ConfigureAwait(false);
+
             _connectionTcs.TrySetResult();
         };
 
@@ -356,10 +389,6 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
             throw;
         }
 
-        // Publish the client only once the initial connect (including post-connect setup) succeeded.
-        // A DisconnectedAsync raised while ConnectAsync is still unwinding a failed connect therefore
-        // does not start a reconnect loop on a client that is about to be disposed above.
-        _mqttClient = mqttClient;
         _lastConfig = config.Clone();
         var userSnapshot = userConfig.Clone();
         Interlocked.Exchange(ref _lastUserConfig, userSnapshot);
@@ -377,6 +406,10 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
             Interlocked.Increment(ref _configChangesSignalled);
         }
 
+        // Expose the client after post-connect setup and the config comparison. A disconnect during
+        // a failed ConnectAsync cannot start a reconnect loop on a client about to be disposed.
+        _mqttClient = mqttClient;
+
         // Window: a DisconnectedAsync that fired after ConnectedAsync succeeded but before the
         // assignment above failed StartReconnectLoop's ReferenceEquals(_mqttClient, client) guard, so no
         // reconnect loop was started for it. In normal mode the next publish would self-heal through
@@ -388,6 +421,7 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
             StartReconnectLoop(mqttClient);
         }
 
+        await PublishPendingFloorPlanAsync().ConfigureAwait(false);
         return mqttClient;
     }
 
