@@ -8,9 +8,9 @@ namespace ESPresense.Locators;
 /// <summary>Chooses the floor that best explains a device's ranges, with hysteresis. See specs/fusion.md.</summary>
 internal sealed class FloorSelector
 {
-    private const double SlabLoss = 0.5;      // log range added per floor plane crossed, about 1.65x
+    private const double SlabLoss = 0.5;      // most log range added per floor plane crossed, about 1.65x
     private const double ScalePrior = 0.02;   // weak: tag power is often wrong, but not by an unlimited amount
-    private const double OffMapPenalty = 0.15; // soft, because maps are often unfinished
+    private const double OffMapPenalty = 0.3; // soft, because maps are often unfinished
     private const double SmoothingSeconds = 10;
     private const double SwitchLead = 0.25;
     private const double ScoreFloor = 0.02;   // keeps a near-perfect fit from producing unbounded evidence
@@ -68,18 +68,25 @@ internal sealed class FloorSelector
         return floors.Select(floor =>
         {
             var z = TypicalHeight(floor);
-            var fixedLoss = at.Select(p => SlabLoss * planes.Count(b => b > Math.Min(p.Z, z) && b <= Math.Max(p.Z, z))).ToArray();
+            var maxLoss = at.Select(p => SlabLoss * planes.Count(b => b > Math.Min(p.Z, z) && b <= Math.Max(p.Z, z))).ToArray();
             var rooms = floor.Rooms.Values.Select(r => r.Polygon).OfType<Polygon2D>().ToArray();
             double bestSpread = double.PositiveInfinity;
             double[] expected = new double[at.Length], bestExpected = expected;
             foreach (var x in xs)
             foreach (var y in ys)
             {
-                double sum = 0, squares = 0;
+                // Typical scale if every link lost half the maximum; each link's loss is then judged against it.
+                double sum = 0, squares = 0, typical = 0;
                 for (var i = 0; i < at.Length; i++)
                 {
                     double dx = x - at[i].X, dy = y - at[i].Y, dz = z - at[i].Z;
-                    expected[i] = 0.5 * Math.Log(dx * dx + dy * dy + dz * dz + 0.05) + fixedLoss[i];
+                    expected[i] = 0.5 * Math.Log(dx * dx + dy * dy + dz * dz + 0.05);
+                    typical += weight[i] * (range[i] - expected[i] - maxLoss[i] / 2) / total;
+                }
+                for (var i = 0; i < at.Length; i++)
+                {
+                    // A great room or stairwell has no floor in the way, so the loss may be anything up to the maximum.
+                    expected[i] += Math.Clamp(range[i] - expected[i] - typical, 0, maxLoss[i]);
                     var error = range[i] - expected[i];
                     sum += weight[i] * error;
                     squares += weight[i] * error * error;

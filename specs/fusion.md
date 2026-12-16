@@ -30,8 +30,15 @@ heights, so range errors move the altitude by metres and the published floor fli
 For each floor, place the device about 1 m above that floor and search a horizontal
 grid covering the house. Compare log ranges and leave the overall scale almost free. A
 tag with the wrong calibrated power reads every range too long or too short by the same
-factor; that says nothing about its floor. Prefer an unscaled fit only weakly. Assume each floor plane between device and
-receiver lengthens the range by a factor of about 1.65. Score a floor on two errors:
+factor; that says nothing about its floor. Prefer an unscaled fit only weakly.
+
+Let each floor plane between device and receiver lengthen the range by any factor from
+1 to about 1.65, whichever fits that link best. Do not assume the full loss. In a
+two-storey great room nothing separates a receiver on the upstairs walkway from someone
+on the sofa below. Expecting a loss there makes the walkway receiver look too close, and
+sends the person upstairs.
+
+Score a floor on two errors:
 
 - The spread of the log-range errors at the best grid position, weighting each
   receiver by inverse squared range. Distant readings cross more walls.
@@ -44,7 +51,7 @@ when one floor has more of them. With six receivers downstairs and two upstairs,
 device in an upstairs bedroom is often closest to one directly below it.
 
 Add a penalty to positions outside every room drawn on that floor, or outside its bounds
-when it has no rooms. A beacon parked in a two-storey foyer can look upstairs although
+when it has no rooms. A beacon parked in a two-storey foyer or great room can look upstairs although
 there is no upstairs at that spot. Keep this a penalty, not a ban: many maps are
 unfinished, and a device in an undrawn bedroom must still be able to be upstairs.
 

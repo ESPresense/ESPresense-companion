@@ -153,6 +153,41 @@ public class FloorSelectorTests
             "clear evidence still wins in an undrawn part of the floor");
     }
 
+    /// <summary>
+    /// A two-storey great room fills the house below y = 5, with bedrooms over the rest. Nothing separates the
+    /// two walkway receivers from the sofa, while bodies and walls weaken the other links by a lasting random amount.
+    /// This stays hard from a single round: requiring the full floor loss gets 60% of the downstairs spots wrong.
+    /// </summary>
+    [TestCase(false, 0.4)]
+    [TestCase(true, 0.05)]
+    public void GreatRoom_WalkwayReceiversInPlainView(bool upstairs, double maxWrong)
+    {
+        const int trials = 200;
+        var wrong = 0;
+        for (var trial = 0; trial < trials; trial++)
+        {
+            var r = new Random(trial);
+            var floors = new[] { MakeFloor("ground", 0, 3), MakeFloor("upstairs", 3, 6, rooms: Room("Bedrooms", 0, 5, 12, 10)) };
+            Point3D[] at = [new(0.5, 0.5, 0.4), new(11, 1, 1), new(6, 9, 1), new(3, 4.9, 3.4), new(8, 4.9, 3.4), new(1, 9, 4), new(11, 9, 3.6)];
+            var nodes = at.Select((p, i) => MakeNode($"n{i}", p, floors)).ToArray();
+            var device = upstairs
+                ? new Point3D(1 + 10 * r.NextDouble(), 6 + 3 * r.NextDouble(), 4)
+                : new Point3D(2 + 6 * r.NextDouble(), 2 + 2.5 * r.NextDouble(), 1);
+            var power = Math.Exp(0.4 * Gauss(r));
+            var readings = nodes.Select((n, i) =>
+            {
+                var inView = i is 3 or 4 && !upstairs;
+                var slab = n.Location.Z > 3 != upstairs && !inView ? 1.6 : 1;
+                var shadow = inView ? 1 : Math.Exp(Math.Abs(0.4 * Gauss(r)));
+                return Reading(n, power * slab * shadow * n.Location.DistanceTo(device), 0);
+            }).ToArray();
+            if (new FloorSelector().Update(readings, floors) != floors[upstairs ? 1 : 0]) wrong++;
+        }
+
+        TestContext.Out.WriteLine($"wrong {wrong} of {trials}");
+        Assert.That((double)wrong / trials, Is.LessThan(maxWrong));
+    }
+
     [Test]
     public void ConfigReload_DropsAFloorThatNoLongerExists()
     {
