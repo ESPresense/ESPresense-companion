@@ -47,6 +47,7 @@ public class Device
     [STJ.JsonConverter(typeof(DeviceToNodeConverter))]
     public ConcurrentDictionary<string, DeviceToNode> Nodes { get; } = new(comparer: StringComparer.OrdinalIgnoreCase);
 
+    internal object RoundGate { get; } = new();
     private long _readingVersion;
 
     /// <summary>Bumped after every reading lands, so a solve can tell its snapshot has been superseded.</summary>

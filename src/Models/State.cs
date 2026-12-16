@@ -42,6 +42,13 @@ public class State
     /// </summary>
     internal void Apply(Config c)
     {
+        lock (MapGate) ApplyMap(c);
+    }
+
+    internal object MapGate { get; } = new();
+
+    private void ApplyMap(Config c)
+    {
         // Build anything that can fail before touching state, so a bad config can't half-apply.
         var trackingRules = DeviceTrackingRules.FromConfig(c, _loggerFactory.CreateLogger<DeviceTrackingRules>());
 

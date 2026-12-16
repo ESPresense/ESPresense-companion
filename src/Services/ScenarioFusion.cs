@@ -11,10 +11,12 @@ public sealed record FusionResult(Scenario? Best, int Moved, bool Solved);
 /// <summary>Fuses eligible scenarios into one answer. Behavior and rationale: specs/fusion.md.</summary>
 public static class ScenarioFusion
 {
-    public static FusionResult Update(Device device, ConfigFiltering filtering, DateTime now)
+    public static FusionResult Update(Device device, ConfigFiltering filtering, DateTime now, DeviceToNode[]? released = null)
     {
         device.LastCalculated = now;
-        var readings = device.Scenarios.Any(s => s.IsMultiFloor) ? device.CurrentReadings() : null;
+        var readings = released == null
+            ? device.Scenarios.Any(s => s.IsMultiFloor) ? device.CurrentReadings() : null
+            : released.Where(r => now - r.LastHit < device.Timeout).ToArray();
         var located = device.Scenarios.AsParallel()
             .Select(s => (Scenario: s, Moved: s.Locate(readings)))
             .ToArray();

@@ -53,11 +53,22 @@ if it now reports a longer distance. Never extend the original deadline.
 Limit the wait to half the device timeout. Use a monotonic timer so a silent
 receiver cannot strand a lone report or delay another device.
 
-At worker pickup, share one snapshot across scenarios. Keep the latest current
+Freeze the readings when the tracker releases a MultiFloor round. Share
+that snapshot across scenarios. A queued pass cannot consume the first
+report of the next round while the other receivers are still reporting. Keep the latest current
 range per receiver, including newly heard receivers. Use current ranges to
 initialize and only unapplied timestamps to correct an established track.
 An arrival during a solve belongs to the next pass. During a lease outage
-coalesce pending work by device and evaluate freshness when processing resumes.
+coalesce pending work to the newest released snapshot per device and discard
+expired readings when processing resumes. Retry only for the tracked instance
+that earned the work. A replacement with the same ID must qualify independently.
+Otherwise a stale retry can publish retained coordinates for an excluded tag.
+
+Apply map changes between location passes. Reading the configuration, solving
+and constructing the report use one map generation. Mixing new receiver
+coordinates with old floors and noise settings can corrupt the track after
+the timestamp has been consumed. Publishing and writing history may proceed
+while the next configuration loads.
 
 ## Measurement and floor evidence
 

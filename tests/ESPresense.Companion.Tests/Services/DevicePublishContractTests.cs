@@ -89,6 +89,44 @@ public class DevicePublishContractTests
     }
 
     [Test]
+    public async Task ReloadCannotMutateMapDuringLocation()
+    {
+        var h = new Harness("reload");
+        var tag = new Device("tag", null, TimeSpan.FromSeconds(30));
+        using var entered = new ManualResetEventSlim();
+        using var resume = new ManualResetEventSlim();
+        using var attempting = new ManualResetEventSlim();
+        var solver = new Mock<ILocate>();
+        solver.Setup(s => s.Locate(It.IsAny<Scenario>())).Returns(() =>
+        {
+            entered.Set();
+            if (!resume.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            Assert.That(h.State.Config, Is.SameAs(h.Config));
+            return false;
+        });
+        tag.Scenarios.Add(new Scenario(h.Config, solver.Object, "test"));
+        var pass = Task.Run(() => h.Locator.ProcessDevice(tag));
+        Assert.That(entered.Wait(TimeSpan.FromSeconds(5)), Is.True);
+        var next = new Config();
+        var reload = Task.Run(() =>
+        {
+            attempting.Set();
+            h.State.Apply(next);
+        });
+        try
+        {
+            Assert.That(attempting.Wait(TimeSpan.FromSeconds(5)), Is.True);
+            Assert.That(await Task.WhenAny(reload, Task.Delay(100)), Is.Not.SameAs(reload));
+        }
+        finally
+        {
+            resume.Set();
+            await Task.WhenAll(pass, reload);
+        }
+        Assert.That(h.State.Config, Is.SameAs(next));
+    }
+
+    [Test]
     public async Task Located_NoGps_AttributesJson()
     {
         var h = new Harness("located-nogps");
@@ -284,21 +322,22 @@ public class MultiScenarioLocatorLeaseTests
 
         var locator = new MultiScenarioLocator(tracker, state, new DeviceStatePublisher(mqtt.Object), new DeviceHistoryWriter(history, state), events, lease.Object, NullLogger<MultiScenarioLocator>.Instance);
 
-        var first = new Device("test:first", null, TimeSpan.FromSeconds(30));
-        var second = new Device("test:second", null, TimeSpan.FromSeconds(30));
+        var first = new Device("test:first", null, TimeSpan.FromSeconds(30)) { Track = true };
+        var second = new Device("test:second", null, TimeSpan.FromSeconds(30)) { Track = true };
         state.Devices[first.Id] = first;
         state.Devices[second.Id] = second;
 
         await locator.StartAsync(CancellationToken.None);
         try
         {
-            tracker.MarkForLocate(first.Id);
+            tracker.MarkForLocate(first);
             await WaitUntil(() => first.LastCalculated != null);
 
             hasLease = false;
-            tracker.MarkForLocate(second.Id);
+            tracker.MarkForLocate(second);
             await WaitUntil(() => state.LocatorState.Status == "Acquiring lease..." && Volatile.Read(ref acquired) >= 2);
 
+            Assert.That(tracker.PendingLocateCount, Is.EqualTo(1));
             Assert.That(second.LastCalculated, Is.Null, "a device after the lease was lost must not be located");
             lease.Verify(l => l.ReleaseAsync("locating"), Times.Once);
         }
