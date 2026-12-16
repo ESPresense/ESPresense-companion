@@ -78,7 +78,9 @@ public class MultiFloorMultilateralizer : ILocate
                 });
                 var result = solver.FindMinimum(obj, init);
                 selected = _floors.Update(nodes, _state.Floors.Values);
-                scenario.UpdateLocation(OnFloor(new Point3D(result.MinimizingPoint[0], result.MinimizingPoint[1], result.MinimizingPoint[2]), selected));
+                var altitude = Altitudes(selected);
+                var z = altitude is var (low, high) ? Math.Clamp(result.MinimizingPoint[2], low, high) : result.MinimizingPoint[2];
+                scenario.UpdateLocation(new Point3D(result.MinimizingPoint[0], result.MinimizingPoint[1], z), altitude);
                 scenario.Scale = result.MinimizingPoint[3];
                 solvedWeights = weights;
                 scenario.Fixes = pos.Count;
@@ -126,7 +128,7 @@ public class MultiFloorMultilateralizer : ILocate
         if (confidence <= 0) return false;
 
         // Floors sharing this altitude, such as a split level, cannot be told apart by range; let the room decide.
-        var location = OnFloor(scenario.Location, selected);
+        var location = scenario.Location;
         var floors = _state.Floors.Values.Where(f => f == selected || f.Contained(location.Z)).OrderByDescending(f => f == selected);
         var room = floors.Select(f => SpatialUtils.FindRoomContaining(location, f)).FirstOrDefault(r => r != null);
         var floor = room?.Floor ?? selected;
@@ -139,11 +141,11 @@ public class MultiFloorMultilateralizer : ILocate
         return true;
     }
 
-    /// <summary>Holds an altitude just inside a floor, so a shared boundary doesn't count as both floors.</summary>
-    private static Point3D OnFloor(Point3D p, Floor? floor)
+    /// <summary>Altitudes just inside a floor, so a shared boundary doesn't count as both floors.</summary>
+    private static (double Low, double High)? Altitudes(Floor? floor)
     {
-        if (floor?.Bounds is not { Length: >= 2 } bounds) return p;
+        if (floor?.Bounds is not { Length: >= 2 } bounds) return null;
         var inset = Math.Min(0.05, (bounds[1].Z - bounds[0].Z) / 2);
-        return new Point3D(p.X, p.Y, Math.Clamp(p.Z, bounds[0].Z + inset, bounds[1].Z - inset));
+        return (bounds[0].Z + inset, bounds[1].Z - inset);
     }
 }

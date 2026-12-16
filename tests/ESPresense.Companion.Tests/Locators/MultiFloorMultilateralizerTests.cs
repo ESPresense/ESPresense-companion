@@ -271,4 +271,27 @@ public class MultiFloorMultilateralizerTests
             Assert.That(scenario.Floor, Is.SameAs(floor));
         }
     }
+
+    [Test]
+    public void Locate_AfterAFloorChange_AltitudeMatchesThePublishedFloor()
+    {
+        var (ground, upstairs) = CreateTwoFloors();
+        Point3D[] at = [new(0, 0, 0.5), new(4, 0, 1), new(4, 4, 0.5), new(0, 4, 4), new(1, 2, 3.5), new(3, 3, 4)];
+        var nodes = at.Select((p, i) => CreateTestNode($"c{i}", null, p, ground, upstairs)).ToArray();
+        var device = new Device("test-device", null, TimeSpan.FromSeconds(30));
+        var scenario = new Scenario(_configLoader.Config, new MultiFloorMultilateralizer(device, _state), "MultiFloor");
+        void Hear(Point3D truth, DateTime when)
+        {
+            foreach (var n in nodes)
+                device.Nodes[n.Id] = new DeviceToNode(device, n) { Distance = truth.DistanceTo(n.Location) * ((truth.Z > 3) == (n.Location.Z > 3) ? 1 : 1.5), LastHit = when };
+            scenario.Locate();
+        }
+
+        Hear(new Point3D(2, 2, 1), DateTime.UtcNow.AddSeconds(-25));
+        Assert.That(scenario.Floor, Is.SameAs(ground));
+        Hear(new Point3D(2, 2, 4), DateTime.UtcNow);
+
+        Assert.That(scenario.Floor, Is.SameAs(upstairs));
+        Assert.That(upstairs.Contained(scenario.Location.Z), Is.True, $"z = {scenario.Location.Z:F2}");
+    }
 }

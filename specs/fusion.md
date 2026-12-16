@@ -53,7 +53,9 @@ until another leads by 0.25. One bad round should not move a device upstairs, wh
 a person who climbs the stairs should be followed within about half a minute. The
 first solve has nothing to keep, so take the best floor immediately.
 
-Publish a room on the selected floor and hold the solved altitude within that floor.
+Publish a room on the selected floor and hold the solved and the smoothed altitude
+within that floor. Smoothing alone would leave the point downstairs for many seconds
+after the floor and room say upstairs.
 Floors that overlap in height, such as the two halves of a split level, explain the
 readings equally well. Look for the room on the selected floor first, then on floors
 sharing that altitude. Keep the existing solver and position smoothing: the horizontal
