@@ -30,7 +30,7 @@ public interface IDeviceStatePublisher
     /// <list type="bullet">
     /// <item>The state is sent when it differs from the last state the broker accepted.</item>
     /// <item>The attributes are sent when the report has a location and
-    /// <paramref name="locationChanged"/>, the state changed, or the last attributes publish failed.
+    /// <paramref name="locationChanged"/>, the state or best scenario changed, or the last attributes publish failed.
     /// Removing an anchor without a replacement position also clears the retained error.</item>
     /// </list>
     /// </summary>
@@ -71,7 +71,7 @@ public class DeviceStatePublisher(IMqttCoordinator mqtt) : IDeviceStatePublisher
         // retained anchor error with the last sighting until a new position is available.
         if (attributes == null && last.AnchorFix != null && device.LastSeen is { } seen)
             attributes = MqttPayloads.LastSeen(seen);
-        if (attributes == null || !(locationChanged || stateChanged || last.AttributesPending))
+        if (attributes == null || !(locationChanged || stateChanged || last.AttributesPending || report.BestScenario != last.BestScenario))
             return false;
 
         var sent = await mqtt.TryEnqueueAsync(MqttTopics.DeviceAttributes(device.Id), attributes, retain: true);
