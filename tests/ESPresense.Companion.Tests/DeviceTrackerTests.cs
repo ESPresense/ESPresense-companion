@@ -93,10 +93,10 @@ public class DeviceTrackerTests
         var yielded = new List<Device>();
         try
         {
-            await foreach (var device in _deviceTracker.GetConsumingEnumerable(cts.Token))
+            await foreach (var work in _deviceTracker.GetConsumingEnumerable(cts.Token))
             {
-                yielded.Add(device);
-                onYield?.Invoke(device);
+                yielded.Add(work.Device);
+                onYield?.Invoke(work.Device);
             }
         }
         catch (OperationCanceledException)
@@ -109,11 +109,11 @@ public class DeviceTrackerTests
     [Test]
     public async Task GetConsumingEnumerable_YieldsDeviceOnceWhenMarkedRepeatedly()
     {
-        var device = new Device("coalesced", null, TimeSpan.FromSeconds(30));
+        var device = new Device("coalesced", null, TimeSpan.FromSeconds(30)) { Track = true };
         _state.Devices[device.Id] = device;
 
         for (var i = 0; i < 5; i++)
-            _deviceTracker.MarkForLocate(device.Id);
+            _deviceTracker.MarkForLocate(device);
 
         Assert.That(_deviceTracker.PendingLocateCount, Is.EqualTo(1));
 
@@ -127,14 +127,14 @@ public class DeviceTrackerTests
     [Test]
     public async Task GetConsumingEnumerable_YieldsInFirstMarkedOrder()
     {
-        var a = new Device("a", null, TimeSpan.FromSeconds(30));
-        var b = new Device("b", null, TimeSpan.FromSeconds(30));
+        var a = new Device("a", null, TimeSpan.FromSeconds(30)) { Track = true };
+        var b = new Device("b", null, TimeSpan.FromSeconds(30)) { Track = true };
         _state.Devices[a.Id] = a;
         _state.Devices[b.Id] = b;
 
-        _deviceTracker.MarkForLocate(b.Id);
-        _deviceTracker.MarkForLocate(a.Id);
-        _deviceTracker.MarkForLocate(b.Id);
+        _deviceTracker.MarkForLocate(b);
+        _deviceTracker.MarkForLocate(a);
+        _deviceTracker.MarkForLocate(b);
 
         var yielded = await DrainLocateQueueAsync(TimeSpan.FromMilliseconds(500));
 
@@ -144,9 +144,9 @@ public class DeviceTrackerTests
     [Test]
     public async Task GetConsumingEnumerable_YieldsAgainWhenMarkedAfterDequeue()
     {
-        var device = new Device("again", null, TimeSpan.FromSeconds(30));
+        var device = new Device("again", null, TimeSpan.FromSeconds(30)) { Track = true };
         _state.Devices[device.Id] = device;
-        _deviceTracker.MarkForLocate(device.Id);
+        _deviceTracker.MarkForLocate(device);
 
         var remarked = false;
         var yielded = await DrainLocateQueueAsync(TimeSpan.FromMilliseconds(500), d =>
@@ -154,7 +154,7 @@ public class DeviceTrackerTests
             // A message arriving while the device is being located must queue it for the next pass.
             if (remarked) return;
             remarked = true;
-            _deviceTracker.MarkForLocate(d.Id);
+            _deviceTracker.MarkForLocate(d);
         });
 
         Assert.That(yielded, Has.Count.EqualTo(2));
@@ -163,16 +163,73 @@ public class DeviceTrackerTests
     [Test]
     public async Task GetConsumingEnumerable_SkipsDeviceRemovedWhilePending()
     {
-        var kept = new Device("kept", null, TimeSpan.FromSeconds(30));
+        var kept = new Device("kept", null, TimeSpan.FromSeconds(30)) { Track = true };
         _state.Devices[kept.Id] = kept;
 
-        _deviceTracker.MarkForLocate("gone");
-        _deviceTracker.MarkForLocate(kept.Id);
+        var removed = new Device("gone", null, kept.Timeout) { Track = true };
+        _state.Devices[removed.Id] = removed;
+        _deviceTracker.MarkForLocate(removed);
+        _state.Devices.TryRemove(removed.Id, out _);
+        _deviceTracker.MarkForLocate(kept);
 
         var yielded = await DrainLocateQueueAsync(TimeSpan.FromMilliseconds(500));
 
         Assert.That(yielded, Has.Count.EqualTo(1));
         Assert.That(yielded[0], Is.SameAs(kept));
+    }
+
+    private async Task<DeviceTracker.LocateWork> TakeWork()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        await using var queue = _deviceTracker.GetConsumingEnumerable(timeout.Token).GetAsyncEnumerator();
+        Assert.That(await queue.MoveNextAsync(), Is.True);
+        return queue.Current;
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task LeaseRetryCannotAuthorizeReplacementOrUntrackedDevice(bool replaced)
+    {
+        var tag = new Device("tag", null, TimeSpan.FromSeconds(30)) { Track = true };
+        _state.Devices[tag.Id] = tag;
+        _deviceTracker.MarkForLocate(tag);
+        var work = await TakeWork();
+        _deviceTracker.Retry(work);
+        if (replaced) _state.Devices[tag.Id] = new Device(tag.Id, null, tag.Timeout) { Check = true };
+        else tag.Track = false;
+        var sentinel = new Device("other", null, tag.Timeout) { Track = true };
+        _state.Devices[sentinel.Id] = sentinel;
+        _deviceTracker.MarkForLocate(sentinel);
+        Assert.That((await TakeWork()).Device, Is.SameAs(sentinel));
+        Assert.That(_deviceTracker.PendingLocateCount, Is.Zero);
+    }
+
+    [Test]
+    public async Task QueuedRoundAndLeaseRetryCannotConsumeUnreleasedReadings()
+    {
+        var tag = new Device("tag", null, TimeSpan.FromSeconds(30)) { Track = true };
+        _state.Devices[tag.Id] = tag;
+        var scenario = new Scenario(null, new MultiFloorMultilateralizer(tag, _state), "MultiFloor");
+        tag.Scenarios.Add(scenario);
+        var node = new Node("receiver", NodeSourceType.Config);
+        node.Update(new Config(), new ConfigNode { Point = [1, 2, 3] }, []);
+        var link = tag.Nodes[node.Id] = new DeviceToNode(tag, node);
+        link.ReadMessage(new DeviceMessage { Distance = 2 });
+        _deviceTracker.MarkForLocate(tag);
+        link.ReadMessage(new DeviceMessage { Distance = 4 });
+        var released = await TakeWork();
+        _deviceTracker.Retry(released);
+        var retry = await TakeWork();
+        ScenarioFusion.Update(tag, new ConfigFiltering(), DateTime.UtcNow, retry.Readings);
+        Assert.That(scenario.Minimum, Is.EqualTo(2));
+
+        _deviceTracker.MarkForLocate(tag);
+        _deviceTracker.Retry(released);
+        var newer = await TakeWork();
+        ScenarioFusion.Update(tag, new ConfigFiltering(), DateTime.UtcNow, newer.Readings);
+        Assert.That(scenario.Minimum, Is.EqualTo(4));
+        ScenarioFusion.Update(tag, new ConfigFiltering(), DateTime.UtcNow.AddMinutes(1), newer.Readings);
+        Assert.That(scenario.Fixes, Is.Zero);
     }
 
     [Test]

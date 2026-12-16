@@ -82,8 +82,14 @@ public class Scenario(Config? config, ILocate locator, string? name)
     /// <summary>Solves dropped in a row because a newer reading superseded them.</summary>
     internal int ConsecutiveAbandons => _abandoned;
 
-    public bool Locate()
+    private DeviceToNode[]? _round;
+    internal bool IsMultiFloor => Locator is MultiFloorMultilateralizer;
+
+    public bool Locate() => Locate(null);
+
+    internal bool Locate(DeviceToNode[]? readings)
     {
+        _round = readings;
         try
         {
             var moved = Locator.Locate(this);
@@ -99,6 +105,7 @@ public class Scenario(Config? config, ILocate locator, string? name)
         finally
         {
             _solveDevice = null;
+            _round = null;
         }
     }
 
@@ -108,6 +115,7 @@ public class Scenario(Config? config, ILocate locator, string? name)
     /// </summary>
     internal DeviceToNode[] TakeReadings(Device device)
     {
+        if (_round != null) return _round;
         _solveDevice = device;
         _solveVersion = device.ReadingVersion; // before the copy: a reading landing during it bumps past this
         return device.CurrentReadings();
@@ -129,6 +137,24 @@ public class Scenario(Config? config, ILocate locator, string? name)
 
         // Use the KalmanLocation to get a filtered position
         _kalmanLocation.Update(newLocation);
+    }
+
+    internal bool IsRangeTrack => Locator is MultiFloorMultilateralizer && HasPosition;
+
+    internal void SetFilteredPosition(Point3D point)
+    {
+        LastLocation = Location;
+        HasPosition = true;
+        Fit = point;
+        _kalmanLocation.Reset(point);
+    }
+
+    internal void ClearPosition()
+    {
+        HasPosition = false;
+        Room = null;
+        Floor = null;
+        Error = null;
     }
 
     public void ResetLocation(Point3D newLocation)

@@ -47,6 +47,7 @@ public class Device
     [STJ.JsonConverter(typeof(DeviceToNodeConverter))]
     public ConcurrentDictionary<string, DeviceToNode> Nodes { get; } = new(comparer: StringComparer.OrdinalIgnoreCase);
 
+    internal object RoundGate { get; } = new();
     private long _readingVersion;
 
     /// <summary>Bumped after every reading lands, so a solve can tell its snapshot has been superseded.</summary>
@@ -73,7 +74,8 @@ public class Device
     {
         get
         {
-            var lastSeen = (IsAnchored ? null : BestScenario?.LastHit) ?? Nodes.Values.Max(a => a.LastHit);
+            var lastSeen = Nodes.Values.Max(a => a.LastHit);
+            if (!IsAnchored && BestScenario?.LastHit is { } hit && (lastSeen == null || hit > lastSeen)) lastSeen = hit;
             if (_lastSeen == null || lastSeen > _lastSeen) _lastSeen = lastSeen;
             return _lastSeen;
         }

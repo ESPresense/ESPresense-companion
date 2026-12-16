@@ -35,11 +35,11 @@ public readonly record struct ExplainedScenario(
     IReadOnlyList<ExplainedNode> Nodes);
 
 /// <summary>
-/// One standard deviation of the fit's horizontal position, from the geometry of the nodes it used
-/// and how well they agreed. Long and thin means the nodes pin one direction and not the other.
+/// One model standard deviation in the horizontal plane. For range tracking this is conditional
+/// on the selected floor and excludes uncertainty about which floor won.
 /// </summary>
 /// <param name="AngleDegrees">Direction of the major axis, counter-clockwise from the map's +x</param>
-public readonly record struct ExplainedEllipse(ExplainedPoint Center, double SemiMajor, double SemiMinor, double AngleDegrees);
+public readonly record struct ExplainedEllipse(ExplainedPoint Center, double SemiMajor, double SemiMinor, double AngleDegrees, bool SelectedFloorOnly = false);
 
 public readonly record struct ExplainedFloor(ExplainedPlace Floor, double Probability, int? Confidence);
 
@@ -98,7 +98,7 @@ public sealed record DeviceExplanation(
             explained,
             floors,
             room,
-            device.IsAnchored ? null : Ellipse(best?.Trace),
+            device.IsAnchored ? null : Ellipse(best),
             BuildHints(device, links, explained.Where(s => s.Best).Select(s => (ExplainedScenario?)s).FirstOrDefault(), floors, room, biases ?? []));
     }
 
@@ -114,7 +114,7 @@ public sealed record DeviceExplanation(
 
         if (best is { } b)
         {
-            if (b.OutcomeReason != null) hints.Add($"{b.Name} has no real fit. {b.OutcomeReason}.");
+            if (b.OutcomeReason != null && b.Outcome != LocatorOutcome.Retained) hints.Add($"{b.Name} has no real fit. {b.OutcomeReason}.");
 
             var worst = b.Nodes.Where(n => n.Residual != null).OrderByDescending(n => Math.Abs(n.Residual!.Value)).Select(n => (ExplainedNode?)n).FirstOrDefault();
             if (worst is { Residual: var r } w && Math.Abs(r!.Value) >= LargeResidual)
@@ -140,8 +140,12 @@ public sealed record DeviceExplanation(
         return hints.ToArray();
     }
 
-    private static ExplainedEllipse? Ellipse(LocatorTrace? trace)
+    private static ExplainedEllipse? Ellipse(Scenario? best)
     {
+        var trace = best?.Trace;
+        if (best != null && trace?.HorizontalCovariance is { } covariance)
+            return Ellipse(best.Location, covariance.Xx, covariance.Xy, covariance.Yy) with { SelectedFloorOnly = best.Floor != null };
+
         if (trace is not { Fit: { } fit, Used.Length: >= 3 } solved) return null;
 
         double weightSum = solved.Used.Sum(u => u.Weight ?? 0);
@@ -166,6 +170,11 @@ public sealed record DeviceExplanation(
         var variance = squared / (solved.Used.Length - 2);
         var (covXx, covXy, covYy) = (variance * yy / det, -variance * xy / det, variance * xx / det);
 
+        return Ellipse(fit, covXx, covXy, covYy);
+    }
+
+    private static ExplainedEllipse Ellipse(Point3D fit, double covXx, double covXy, double covYy)
+    {
         var mean = (covXx + covYy) / 2;
         var spread = Math.Sqrt(Math.Pow((covXx - covYy) / 2, 2) + covXy * covXy);
         return new ExplainedEllipse(
@@ -195,6 +204,7 @@ public sealed record DeviceExplanation(
 
     private static string? OutcomeReason(Scenario s, LocatorTrace? trace) => trace?.Outcome switch
     {
+        LocatorOutcome.Retained => "No new ranges since the previous update",
         LocatorOutcome.NoFix => $"Heard by {trace.Used.Length} usable node(s)",
         LocatorOutcome.Fallback when s.IsNearestNode => "Nearest node, no fit",
         LocatorOutcome.Fallback when trace.Used.Length < 3 => $"Under 3 nodes ({trace.Used.Length}), no fit",
@@ -220,6 +230,7 @@ public sealed record DeviceExplanation(
     private static string Rejection(DeviceToNode dn, LocatorTrace trace, Scenario s)
     {
         if (!dn.Current) return "Stale";
+        if (trace.AlreadyApplied.Any(r => r.Node == dn.Node && r.LastHit == dn.LastHit)) return "AlreadyApplied";
         if (trace.Floor != null && !(dn.Node?.Floors?.Contains(trace.Floor) ?? false)) return "NotOnFloor";
         if (trace.MaxDistance > 0 && dn.Distance > trace.MaxDistance) return "OverMaxDistance";
         return s.IsNearestNode ? "NotNearest" : "NotUsed";

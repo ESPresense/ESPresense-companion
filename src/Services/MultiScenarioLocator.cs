@@ -22,16 +22,27 @@ public class MultiScenarioLocator(DeviceTracker dl,
 {
     private const string LocatingLeaseName = "locating";
 
-    internal async Task ProcessDevice(Device device, CancellationToken ct = default)
+    internal async Task ProcessDevice(Device device, CancellationToken ct = default, DeviceTracker.LocateWork? work = null)
     {
-        var config = state.Config;
-        var fusion = ScenarioFusion.Update(device, config?.Filtering ?? new ConfigFiltering(), DateTime.UtcNow);
-        var report = DeviceReport.From(device, fusion, config?.Gps);
+        FusionResult fusion;
+        DeviceReport report;
+        lock (state.MapGate)
+        {
+            if (work != null && !dl.CanLocate(device)) return;
+            var config = state.Config;
+            fusion = ScenarioFusion.Update(device, config?.Filtering ?? new ConfigFiltering(), DateTime.UtcNow, work?.Readings);
+            report = DeviceReport.From(device, fusion, config?.Gps);
+        }
+        if (work != null && !dl.CanLocate(device))
+        {
+            if (fusion.Moved > 0) publisher.DeferAttributes(device);
+            return;
+        }
         var reported = publisher.Reported(device);
         var wasAnchored = reported.BestScenario == DeviceReport.AnchoredScenario;
         var locationChanged = device.IsAnchored
             ? !wasAnchored || reported.Location != report.Location || FixChanged(reported.AnchorFix, report.AnchorFix)
-            : wasAnchored || fusion.Moved > 0;
+            : wasAnchored || fusion.Moved > 0 || (fusion.Best is { IsRangeTrack: true } && FixChanged(reported.Location, report.Location));
         if (!await publisher.PublishAsync(device, report, locationChanged, ct)) return;
 
         globalEventDispatcher.OnDeviceChanged(device, false);
@@ -75,11 +86,15 @@ public class MultiScenarioLocator(DeviceTracker dl,
                 {
                     logger.LogInformation("Acquired lease '{LeaseName}'", LocatingLeaseName);
 
-                    await foreach (var device in dl.GetConsumingEnumerable(stoppingToken))
+                    await foreach (var work in dl.GetConsumingEnumerable(stoppingToken))
                     {
-                        if (!lease.HasLease()) break;
+                        if (!lease.HasLease())
+                        {
+                            dl.Retry(work);
+                            break;
+                        }
 
-                        await ProcessDevice(device, stoppingToken);
+                        await ProcessDevice(work.Device, stoppingToken, work);
                     }
                 }
 

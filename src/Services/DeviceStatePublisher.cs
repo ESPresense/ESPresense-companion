@@ -11,7 +11,7 @@ namespace ESPresense.Services;
 /// <param name="BestScenario">The best_scenario of the last accepted attributes.</param>
 /// <param name="PreviousState">The accepted state before <paramref name="State"/>, for explanations.</param>
 /// <param name="StateChanged">When <paramref name="State"/> was accepted.</param>
-/// <param name="AttributesPending">The last attributes publish failed, so the next report retries it.</param>
+/// <param name="AttributesPending">The last attributes publish failed or was deferred.</param>
 /// <param name="AnchorFix">The calculated position used for the last published anchor error.</param>
 public sealed record ReportedDeviceState(
     string? State = null,
@@ -30,7 +30,7 @@ public interface IDeviceStatePublisher
     /// <list type="bullet">
     /// <item>The state is sent when it differs from the last state the broker accepted.</item>
     /// <item>The attributes are sent when the report has a location and
-    /// <paramref name="locationChanged"/>, the state or best scenario changed, or the last attributes publish failed.
+    /// <paramref name="locationChanged"/>, the state or best scenario changed, or the last attributes publish failed or was deferred.
     /// Removing an anchor without a replacement position also clears the retained error.</item>
     /// </list>
     /// </summary>
@@ -40,6 +40,8 @@ public interface IDeviceStatePublisher
 
     /// <summary>What was last published for <paramref name="device"/>; empty if nothing yet.</summary>
     ReportedDeviceState Reported(Device device);
+
+    void DeferAttributes(Device device);
 }
 
 /// <summary>
@@ -53,6 +55,9 @@ public class DeviceStatePublisher(IMqttCoordinator mqtt) : IDeviceStatePublisher
     private readonly ConditionalWeakTable<Device, ReportedDeviceState> _reported = new();
 
     public ReportedDeviceState Reported(Device device) => _reported.TryGetValue(device, out var r) ? r : Nothing;
+
+    public void DeferAttributes(Device device) =>
+        Remember(device, Reported(device) with { AttributesPending = true });
 
     public async Task<bool> PublishAsync(Device device, DeviceReport report, bool locationChanged, CancellationToken ct = default)
     {

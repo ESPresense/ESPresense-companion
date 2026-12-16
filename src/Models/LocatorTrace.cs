@@ -9,7 +9,8 @@ public enum LocatorOutcome
     /// <summary>A position was produced without a fit (too few nodes, no floor bounds, solver failure, nearest node)</summary>
     Fallback,
     /// <summary>Not enough usable nodes to produce a position</summary>
-    NoFix
+    NoFix,
+    Retained
 }
 
 /// <summary>
@@ -24,6 +25,9 @@ public sealed record LocatorTrace(
     double Scale = 1,
     double? MaxDistance = null)
 {
+    internal DeviceToNode[] AlreadyApplied { get; init; } = [];
+    internal (double Xx, double Xy, double Yy)? HorizontalCovariance { get; init; }
+
     public static LocatorTrace NoFix(Floor? floor, IEnumerable<DeviceToNode> nodes) =>
         new(LocatorOutcome.NoFix, floor, Snapshot(nodes, null));
 

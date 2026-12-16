@@ -81,6 +81,29 @@ test('the device page walks through the fix in order', async ({ page }) => {
 	await expect(panel).toContainText('Was Hall until');
 });
 
+test('a retained range estimate explains its floor assumption without a new fit', async ({ page }) => {
+	await openDevice(page);
+	const retained = {
+		...explanation.scenarios[0],
+		name: 'MultiFloor',
+		locator: 'MultiFloor',
+		outcome: 'Retained',
+		outcomeReason: 'No new ranges since the previous update',
+		fit: null,
+		scale: null,
+		error: null,
+		nodes: [{ ...explanation.scenarios[0].nodes[1], reason: 'AlreadyApplied', id: 'node-1', name: 'Node One' }]
+	};
+	await page.route('**/api/device/dev-1/explain', (route) => route.fulfill({ json: { ...explanation, scenarios: [retained], hints: [], uncertainty: { ...explanation.uncertainty, selectedFloorOnly: true } } }));
+	await page.reload();
+	const panel = page.getByTestId('device-explain');
+	await expect(panel).toContainText('Retained (No new ranges');
+	await expect(panel).toContainText('already applied');
+	await expect(panel).toContainText('assumes the selected floor is correct');
+	await expect(panel).not.toContainText('95%');
+	await panel.screenshot({ path: 'test-results/retained-track.png' });
+});
+
 test('the map shows the fit: uncertainty, residuals and rejected nodes', async ({ page }) => {
 	await openDevice(page);
 

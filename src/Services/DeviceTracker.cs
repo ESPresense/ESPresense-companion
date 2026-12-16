@@ -22,7 +22,10 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
 
     // Coalescing work sets: a device heard by N nodes is marked N times but processed/located once per pass.
     private readonly DirtyDeviceSet _toProcess = new();
+    internal sealed record LocateWork(Device Device, DeviceToNode[]? Readings);
     private readonly DirtyDeviceSet _toLocate = new();
+    private readonly Dictionary<string, LocateWork> _released = new(StringComparer.OrdinalIgnoreCase);
+    private readonly RangeRounds _rounds = new();
 
     // Discovery ids whose retained config we cleared ourselves (untrack). The clear echoes back through our own
     // subscription and must not be mistaken for an external delete. Entries expire after SelfClearTtl.
@@ -82,7 +85,14 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
         var processTask = ProcessDevicesAsync(stoppingToken);
         var idleCheckTask = CheckIdleDevicesAsync(stoppingToken);
 
-        await Task.WhenAll(processTask, idleCheckTask);
+        await Task.WhenAll(processTask, idleCheckTask, WakeRoundsAsync(stoppingToken));
+    }
+
+    private async Task WakeRoundsAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
+        while (await timer.WaitForNextTickAsync(ct))
+            _rounds.WakeDue(state, _toProcess, Environment.TickCount64);
     }
 
     /// <summary>
@@ -210,8 +220,13 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
                     return d;
                 });
                 tele.UpdateDevicesCount(state.Devices.Count);
-                var moved = device.Nodes.GetOrAdd(arg.NodeId, f => new DeviceToNode(device, rx)).ReadMessage(arg.Payload);
-                if (moved) tele.IncrementMoved();
+                lock (device.RoundGate)
+                {
+                    var reading = device.Nodes.GetOrAdd(arg.NodeId, f => new DeviceToNode(device, rx));
+                    if (reading.ReadMessage(arg.Payload)) tele.IncrementMoved();
+                    if ((device.Track || device.Check) && !device.IsAnchored && device.Scenarios.Any(s => s.IsMultiFloor))
+                        _rounds.Receive(reading, Environment.TickCount64);
+                }
                 _toProcess.Mark(device.Id);
             }
             else
@@ -229,10 +244,16 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
             if (stoppingToken.IsCancellationRequested) break;
             if (!state.Devices.TryGetValue(deviceId, out var device)) continue; // removed while pending
             var trackChanged = await CheckDeviceAsync(device);
-            if (device.Track)
-                MarkForLocate(device.Id);
-            else
-                globalEventDispatcher.OnDeviceChanged(device, trackChanged);
+            lock (device.RoundGate)
+            {
+                if (_rounds.ShouldWait(device, Environment.TickCount64)) continue;
+                if (device.Track)
+                {
+                    MarkForLocate(device);
+                    continue;
+                }
+            }
+            globalEventDispatcher.OnDeviceChanged(device, trackChanged);
         }
     }
 
@@ -324,17 +345,41 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
         return false;
     }
 
-    /// <summary>
-    /// Yields each device that needs locating, at most once per pass regardless of how many nodes reported it.
-    /// Devices are looked up by id when dequeued; a device removed while pending is skipped.
-    /// Throws <see cref="OperationCanceledException"/> when <paramref name="cancellationToken"/> is cancelled.
-    /// </summary>
-    public async IAsyncEnumerable<Device> GetConsumingEnumerable([EnumeratorCancellation] CancellationToken cancellationToken)
+    internal async IAsyncEnumerable<LocateWork> GetConsumingEnumerable([EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        await foreach (var deviceId in _toLocate.ReadAllAsync(cancellationToken))
+        await foreach (var id in _toLocate.ReadAllAsync(cancellationToken))
         {
-            if (state.Devices.TryGetValue(deviceId, out var device))
-                yield return device;
+            LocateWork? work;
+            lock (_released) _released.Remove(id, out work);
+            if (work != null && CanLocate(work.Device)) yield return work;
+        }
+    }
+
+    internal bool CanLocate(Device device)
+    {
+        if (!state.Devices.TryGetValue(device.Id, out var current) || current != device || !device.Track) return false;
+        if (!device.Check) return true;
+        _toProcess.Mark(device.Id);
+        return false;
+    }
+
+    internal void MarkForLocate(Device device)
+    {
+        var readings = device.Scenarios.Any(s => s.IsMultiFloor) ? device.CurrentReadings() : null;
+        lock (_released)
+        {
+            if (!CanLocate(device)) return;
+            _released[device.Id] = new LocateWork(device, readings);
+            _toLocate.Mark(device.Id);
+        }
+    }
+
+    internal void Retry(LocateWork work)
+    {
+        lock (_released)
+        {
+            if (CanLocate(work.Device) && _released.TryAdd(work.Device.Id, work))
+                _toLocate.Mark(work.Device.Id);
         }
     }
 
@@ -343,8 +388,6 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
 
     /// <summary>Number of devices currently queued for processing.</summary>
     internal int PendingProcessCount => _toProcess.Count;
-
-    internal void MarkForLocate(string deviceId) => _toLocate.Mark(deviceId);
 
     /// <summary>
     /// The <c>last_seen</c> attribute the Companion published (an ISO 8601 string, see <see cref="DeviceReport.AttributesJson"/>),

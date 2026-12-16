@@ -11,11 +11,14 @@ public sealed record FusionResult(Scenario? Best, int Moved, bool Solved);
 /// <summary>Fuses eligible scenarios into one answer. Behavior and rationale: specs/fusion.md.</summary>
 public static class ScenarioFusion
 {
-    public static FusionResult Update(Device device, ConfigFiltering filtering, DateTime now)
+    public static FusionResult Update(Device device, ConfigFiltering filtering, DateTime now, DeviceToNode[]? released = null)
     {
         device.LastCalculated = now;
+        var readings = released == null
+            ? device.Scenarios.Any(s => s.IsMultiFloor) ? device.CurrentReadings() : null
+            : released.Where(r => now - r.LastHit < device.Timeout).ToArray();
         var located = device.Scenarios.AsParallel()
-            .Select(s => (Scenario: s, Moved: s.Locate()))
+            .Select(s => (Scenario: s, Moved: s.Locate(readings)))
             .ToArray();
 
         var current = device.Scenarios.Where(s => s.Current && s.HasPosition).ToList();
@@ -32,11 +35,12 @@ public static class ScenarioFusion
             .OrderByDescending(s => s.Confidence)
             .FirstOrDefault();
 
-        if (kalmanSource != null)
+        if (kalmanSource is { IsRangeTrack: false, Confidence: > 0 })
             device.UpdateLocation(kalmanSource.Location);
 
-        // Predicted location from the updated Kalman filter (x̂ₖ|ₖ⁻¹)
-        var (predictedLocation, _) = device.KalmanFilter.GetPrediction();
+        var predictedLocation = kalmanSource is { IsRangeTrack: true }
+            ? kalmanSource.Location
+            : device.KalmanFilter.GetPrediction().PredictedLocation;
 
         foreach (var scenario in device.Scenarios)
         {
@@ -84,6 +88,17 @@ public static class ScenarioFusion
             .ThenBy(s => device.Scenarios.IndexOf(s))
             .FirstOrDefault();
 
+        if (best is { IsRangeTrack: true } or { Confidence: 0 })
+        {
+            if (device.BestScenario != best || device.KalmanFilter.Location != best.Location)
+                device.KalmanFilter.Reset(best.Location);
+            kalmanSource = best;
+        }
+        else if (best != null && kalmanSource is { IsRangeTrack: true })
+        {
+            kalmanSource = candidates.Where(s => !s.IsRangeTrack).MaxBy(s => s.Confidence)!;
+            device.UpdateLocation(kalmanSource.Location);
+        }
         device.BestScenario = best;
         return new FusionResult(best, moved, kalmanSource is { Confidence: > 0, Trace.Outcome: LocatorOutcome.Solved });
     }

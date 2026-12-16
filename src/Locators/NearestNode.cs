@@ -20,7 +20,7 @@ internal class NearestNode : ILocate
         var device = _device;
         var maxDistance = _state.Config?.Locators?.NearestNode?.MaxDistance;
         var limited = maxDistance > 0; // unset, 0 or negative means no limit
-        var nearest = device.CurrentReadings()
+        var nearest = scenario.TakeReadings(device)
             .Where(a => !limited || a.Distance <= maxDistance)
             .MinBy(a => a.Distance);
         scenario.Trace = new LocatorTrace(

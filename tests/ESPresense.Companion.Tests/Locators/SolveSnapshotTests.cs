@@ -135,6 +135,45 @@ public class SolveSnapshotTests
         }
     }
 
+    private sealed class IncomingRange(DeviceToNode link) : ESPresense.Weighting.IWeighting
+    {
+        private bool _sent;
+        public double Get(int index, int total)
+        {
+            if (!_sent)
+            {
+                _sent = true;
+                link.ReadMessage(new DeviceMessage { Distance = 0.5 });
+            }
+            return 1;
+        }
+    }
+
+    [Test]
+    public void Fusion_RangeArrivingDuringSolveIsAppliedOnceOnNextPass()
+    {
+        var device = CreateDevice(6, new Random(3));
+        var changed = device.Nodes["n0"];
+        changed.LastHit = DateTime.UtcNow.AddSeconds(-1);
+        var before = changed.Distance;
+        var solver = new MultiFloorMultilateralizer(device, _state) { Weighting = new IncomingRange(changed) };
+        var scenario = new Scenario(_state.Config, solver, "MultiFloor");
+        device.Scenarios.Add(scenario);
+        device.Scenarios.Add(new Scenario(_state.Config, new NearestNode(device, _state), "Nearest"));
+        void Pass() => ScenarioFusion.Update(device, _state.Config!.Filtering, DateTime.UtcNow);
+
+        Pass();
+        Assert.That(scenario.Trace!.Used, Has.Length.EqualTo(6));
+        Assert.That(scenario.Trace.Used.Single(x => x.Link.Node == changed.Node).Measured, Is.EqualTo(before));
+        Assert.That(device.Scenarios[1].Trace!.Used.Single().Measured, Is.GreaterThan(0.5));
+        Assert.That(device.LastSeen, Is.EqualTo(changed.LastHit));
+        Pass();
+        Assert.That(scenario.Trace.Used.Single().Measured, Is.EqualTo(0.5));
+        Assert.That(scenario.Trace.AlreadyApplied, Has.Length.EqualTo(5));
+        Pass();
+        Assert.That(scenario.Trace.Used, Is.Empty);
+    }
+
     private sealed class ErrorCounter : ILogger<MultiFloorMultilateralizer>
     {
         public int Errors;

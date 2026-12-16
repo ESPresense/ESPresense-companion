@@ -347,7 +347,7 @@ export type ExplainedScenario = {
 	probability: number;
 	confidence: number | null;
 	weightedConfidence: number;
-	outcome: 'Solved' | 'Fallback' | 'NoFix' | null;
+	outcome: 'Solved' | 'Fallback' | 'NoFix' | 'Retained' | null;
 	outcomeReason: string | null;
 	location: ExplainedPoint;
 	fit: ExplainedPoint | null;
@@ -373,7 +373,7 @@ export type ExplainedRoom = {
 	stateChanged: string | null;
 };
 
-export type ExplainedEllipse = { center: ExplainedPoint; semiMajor: number; semiMinor: number; angleDegrees: number };
+export type ExplainedEllipse = { center: ExplainedPoint; semiMajor: number; semiMinor: number; angleDegrees: number; selectedFloorOnly?: boolean };
 
 export type DeviceExplanation = {
 	id: string;

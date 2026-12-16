@@ -156,7 +156,7 @@ public class MultiFloorMultilateralizerTests
     [TestCase(1)]
     [TestCase(2)]
     [TestCase(3)]
-    public void Locate_FewerThanFourNodes_PreservesLastPositionWithoutANewFix(int count)
+    public void Locate_UninitializedTrack_RetainsPlacementOnlyWhilePresent(int count)
     {
         var (ground, upstairs) = CreateTwoFloors();
         var device = new Device("test-device", null, TimeSpan.FromSeconds(30));
@@ -176,13 +176,112 @@ public class MultiFloorMultilateralizerTests
 
         Assert.That(moved, Is.False);
         Assert.That(scenario.Confidence, Is.EqualTo(0));
-        Assert.That(scenario.Room, Is.SameAs(room));
-        Assert.That(scenario.Floor, Is.SameAs(ground));
+        Assert.That(scenario.Room, Is.SameAs(count == 0 ? null : room));
+        Assert.That(scenario.Floor, Is.SameAs(count == 0 ? null : ground));
         Assert.That(scenario.Location, Is.EqualTo(previous));
         Assert.That(scenario.Fixes, Is.EqualTo(count));
         Assert.That(scenario.LastHit, Is.EqualTo(count == 0 ? (DateTime?)null : lastHit));
         Assert.That(scenario.Minimum, Is.EqualTo(count == 0 ? (double?)null : 40));
         Assert.That(scenario.Trace!.Outcome, Is.EqualTo(LocatorOutcome.NoFix));
+    }
+
+    [Test]
+    public void TwoDimensionalBoundsKeepTheRoomAndFixedHeight()
+    {
+        var flat = CreateTestFloor("flat", [0, 0], [5, 5], CreateRoom("Kitchen", Square));
+        var inverted = CreateTestFloor("bad", [0, 0, 4], [5, 5, 1]);
+        var (_, scenario) = LocateAt(new Point3D(2, 2, 1), flat, inverted);
+        Assert.That(scenario.Floor, Is.SameAs(flat));
+        Assert.That(scenario.Room?.Name, Is.EqualTo("Kitchen"));
+        Assert.That(scenario.Location.Z, Is.Zero);
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public void RejectedReloadPreservesTheActiveMap(bool badRoom)
+    {
+        var original = new Config
+        {
+            Floors = [new ConfigFloor { Id = "ground", Name = "Ground", Bounds = [[0, 0], [8, 8, 3]],
+                Rooms = [CreateRoom("Kitchen", [[0, 0], [4, 0], [4, 4], [0, 4]])] }],
+            Nodes = [new ConfigNode { Id = "n", Point = [1, 1, 1] }]
+        };
+        _state.Apply(original);
+        var floor = _state.Floors["ground"];
+        var room = floor.Rooms.Values.Single();
+        var invalid = new Config
+        {
+            Floors = [new ConfigFloor { Id = "ground", Name = "Changed", Bounds = [[0, 0], [8, 8, 9]],
+                Rooms = badRoom ? [CreateRoom("Kitchen", [[0], [4, 0], [4, 4]])] : [] }],
+            Nodes = [new ConfigNode { Id = "n", Point = [2, 2, 2] },
+                new ConfigNode { Id = "bad", Floors = badRoom ? ["ground"] : [null!] }]
+        };
+        Assert.Throws(badRoom ? typeof(IndexOutOfRangeException) : typeof(ArgumentNullException),
+            () => _state.Apply(invalid));
+        Assert.That(_state.Config, Is.SameAs(original));
+        Assert.That(_state.Floors["ground"].Config, Is.SameAs(original));
+        Assert.That(floor.Bounds![1].Z, Is.EqualTo(3));
+        Assert.That(room.Config, Is.SameAs(original));
+        Assert.That(_state.Nodes["n"].Location, Is.EqualTo(new Point3D(1, 1, 1)));
+        Assert.That(_state.Nodes.ContainsKey("bad"), Is.False);
+    }
+
+    [Test]
+    public void ActiveTrack_ReloadsMapAndExplainsOnlyNewRanges()
+    {
+        var device = new Device("tag", null, TimeSpan.FromSeconds(30));
+        var target = new Point3D(3, 3, 3);
+        var at = new[] { new Point3D(0, 0, 0), new Point3D(6, 0, 0), new Point3D(0, 6, 0),
+            new Point3D(6, 6, 0), new Point3D(3, 3, 7) };
+        foreach (var (point, i) in at.Select((p, i) => (p, i)))
+        {
+            var node = CreateTestNode($"n{i}", null, point);
+            device.Nodes[node.Id] = new DeviceToNode(device, node)
+            {
+                Distance = 1.3 * target.DistanceTo(point), LastHit = DateTime.UtcNow.AddSeconds(-1)
+            };
+        }
+        var locator = new MultiFloorMultilateralizer(device, _state) { Weighting = new ESPresense.Weighting.EqualWeighting() };
+        var scenario = new Scenario(_state.Config, locator, "MultiFloor");
+        device.Scenarios.Add(scenario);
+        device.BestScenario = scenario;
+        scenario.Locate();
+        Assert.That(scenario.Scale, Is.EqualTo(1), "even biased ranges must use metres from initialization");
+        Assert.That(scenario.Trace!.Scale, Is.EqualTo(1));
+        _state.Apply(new Config
+        {
+            Floors = [new ConfigFloor { Id = "new", Name = "New", Bounds = [[0, 0], [8, 8]] }]
+        });
+        scenario.Locate();
+        Assert.That(scenario.Floor?.Id, Is.EqualTo("new"));
+        Assert.That(scenario.Trace!.Outcome, Is.EqualTo(LocatorOutcome.Retained));
+        Assert.That(scenario.Trace.Used, Is.Empty);
+        Assert.That(scenario.Trace.Fit, Is.Null);
+        Assert.That(scenario.Error, Is.Null);
+        var explanation = DeviceExplanation.From(device);
+        Assert.That(explanation.Uncertainty?.SelectedFloorOnly, Is.True);
+        Assert.That(explanation.Scenarios.Single().Nodes.All(n => !n.Used && n.Residual == null), Is.True);
+
+        device.Nodes["n2"].LastHit = DateTime.UtcNow;
+        scenario.Locate();
+        Assert.That(scenario.Scale, Is.EqualTo(1));
+        Assert.That(scenario.Fixes, Is.EqualTo(5));
+        Assert.That(scenario.Location.Z, Is.Zero);
+        var used = DeviceExplanation.From(device).Scenarios.Single().Nodes.Single(n => n.Used);
+        Assert.That(used.Id, Is.EqualTo("n2"));
+        Assert.That(used.Fitted, Is.EqualTo(scenario.Location.DistanceTo(at[2])).Within(1e-8));
+    }
+
+    [TestCase(false, "b", "Study")]
+    [TestCase(true, "a", "Office")]
+    public void OverlappingFloorsPreferSelectedRoomThenOtherContainingRoom(bool both, string floor, string room)
+    {
+        var a = CreateTestFloor("a", [0, 0, 0], [5, 5, 3], both ? [CreateRoom("Office", Square)] : []);
+        var b = CreateTestFloor("b", [0, 0, 0], [5, 5, 3], CreateRoom("Study", Square));
+        var (_, scenario) = LocateAt(new Point3D(2, 2, 1), a, b);
+        Assert.That(scenario.Room?.Name, Is.EqualTo(room));
+        Assert.That(scenario.Floor?.Id, Is.EqualTo(floor));
+        Assert.That(scenario.Trace!.Floor, Is.SameAs(scenario.Floor));
     }
 
     [Test]
