@@ -47,10 +47,11 @@ public class State
 
         if (!CalibrationExclusions.From(Config?.Nodes).SetEquals(CalibrationExclusions.From(c.Nodes)))
             ResetCalibrationMetrics();
-        Config = c;
         TrackingRules = trackingRules;
         foreach (var cf in c.Floors ?? Enumerable.Empty<ConfigFloor>()) Floors.GetOrAdd(cf.GetId()).Update(c, cf);
         foreach (var cn in c.Nodes ?? Enumerable.Empty<ConfigNode>()) Nodes.GetOrAdd(cn.GetId(), a => new Node(cn.GetId(), NodeSourceType.Config)).Update(c, cn, GetFloorsByIds(cn.Floors));
+
+        Config = c;
 
         // Update Kalman filter settings and propagate to all devices
         var newKalmanSettings = KalmanFilterSettings.FromConfig(c?.Filtering);

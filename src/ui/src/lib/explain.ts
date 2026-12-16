@@ -34,6 +34,7 @@ export function ellipsePoints(ellipse: ExplainedEllipse, scale = ELLIPSE_95_PERC
 
 const REJECTION_LABELS: Record<string, string> = {
 	Stale: 'stale',
+	AlreadyApplied: 'already applied',
 	NotOnFloor: 'not on this floor',
 	OverMaxDistance: 'over max_distance',
 	NotNearest: 'not the nearest',

@@ -186,6 +186,63 @@ public class MultiFloorMultilateralizerTests
     }
 
     [Test]
+    public void TwoDimensionalBoundsKeepTheRoomAndFixedHeight()
+    {
+        var flat = CreateTestFloor("flat", [0, 0], [5, 5], CreateRoom("Kitchen", Square));
+        var inverted = CreateTestFloor("bad", [0, 0, 4], [5, 5, 1]);
+        var (_, scenario) = LocateAt(new Point3D(2, 2, 1), flat, inverted);
+        Assert.That(scenario.Floor, Is.SameAs(flat));
+        Assert.That(scenario.Room?.Name, Is.EqualTo("Kitchen"));
+        Assert.That(scenario.Location.Z, Is.Zero);
+    }
+
+    [Test]
+    public void ActiveTrack_ReloadsMapAndExplainsOnlyNewRanges()
+    {
+        var device = new Device("tag", null, TimeSpan.FromSeconds(30));
+        var target = new Point3D(3, 3, 3);
+        var at = new[] { new Point3D(0, 0, 0), new Point3D(6, 0, 0), new Point3D(0, 6, 0),
+            new Point3D(6, 6, 0), new Point3D(3, 3, 7) };
+        foreach (var (point, i) in at.Select((p, i) => (p, i)))
+        {
+            var node = CreateTestNode($"n{i}", null, point);
+            device.Nodes[node.Id] = new DeviceToNode(device, node)
+            {
+                Distance = 1.3 * target.DistanceTo(point), LastHit = DateTime.UtcNow.AddSeconds(-1)
+            };
+        }
+        var locator = new MultiFloorMultilateralizer(device, _state) { Weighting = new ESPresense.Weighting.EqualWeighting() };
+        var scenario = new Scenario(_state.Config, locator, "MultiFloor");
+        device.Scenarios.Add(scenario);
+        device.BestScenario = scenario;
+        scenario.Locate();
+        Assert.That(scenario.Scale, Is.EqualTo(1), "even biased ranges must use metres from initialization");
+        Assert.That(scenario.Trace!.Scale, Is.EqualTo(1));
+        _state.Apply(new Config
+        {
+            Floors = [new ConfigFloor { Id = "new", Name = "New", Bounds = [[0, 0], [8, 8]] }]
+        });
+        scenario.Locate();
+        Assert.That(scenario.Floor?.Id, Is.EqualTo("new"));
+        Assert.That(scenario.Trace!.Outcome, Is.EqualTo(LocatorOutcome.Retained));
+        Assert.That(scenario.Trace.Used, Is.Empty);
+        Assert.That(scenario.Trace.Fit, Is.Null);
+        Assert.That(scenario.Error, Is.Null);
+        var explanation = DeviceExplanation.From(device);
+        Assert.That(explanation.Uncertainty?.SelectedFloorOnly, Is.True);
+        Assert.That(explanation.Scenarios.Single().Nodes.All(n => !n.Used && n.Residual == null), Is.True);
+
+        device.Nodes["n2"].LastHit = DateTime.UtcNow;
+        scenario.Locate();
+        Assert.That(scenario.Scale, Is.EqualTo(1));
+        Assert.That(scenario.Fixes, Is.EqualTo(5));
+        Assert.That(scenario.Location.Z, Is.Zero);
+        var used = DeviceExplanation.From(device).Scenarios.Single().Nodes.Single(n => n.Used);
+        Assert.That(used.Id, Is.EqualTo("n2"));
+        Assert.That(used.Fitted, Is.EqualTo(scenario.Location.DistanceTo(at[2])).Within(1e-8));
+    }
+
+    [Test]
     public void Locate_AssignsFloorOfContainingRoom()
     {
         var (ground, upstairs) = CreateTwoFloors();

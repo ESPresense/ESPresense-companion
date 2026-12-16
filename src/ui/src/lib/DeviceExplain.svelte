@@ -101,7 +101,12 @@
 		</section>
 
 		{#if explanation.uncertainty}
-			<p class="opacity-75">The ellipse on the map is the 95% range for this fit, reaching up to {metres(explanation.uncertainty.semiMajor * ELLIPSE_95_PERCENT, 1)} from it.</p>
+			<p class="opacity-75">
+				The ellipse shows estimated horizontal uncertainty, extending up to {metres(explanation.uncertainty.semiMajor * ELLIPSE_95_PERCENT, 1)} from the estimate.
+				{#if explanation.uncertainty.selectedFloorOnly}
+					It assumes the selected floor is correct.
+				{/if}
+			</p>
 		{/if}
 	</div>
 {/if}

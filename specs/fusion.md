@@ -74,6 +74,25 @@ standard deviations, inflate the innovation variance and cap the residual's
 contribution to the floor score. Decay score differences with a six-second time
 constant and cap the deficit at eight so a long stay cannot lock the floor.
 
+## Scale, configuration and diagnostics
+
+Fit only position at initialization. Predict every range as geometric distance in
+metres, with scale one for initialization, floor scores, updates and diagnostics.
+A scale learned from a noisy first scan can bias the entire track. Changing scale
+at handoff can move a stationary tag even when its ranges stay the same.
+
+A floor defined by two XY corners has fixed height zero. Equal Z bounds likewise
+pin the estimate at that height. Ignore inverted bounds. After configuration
+reload, apply new filtering and rank weights on the next measurement. Reconcile
+floor models with the active map, preserving unchanged estimates and consumed
+timestamps so a settings edit cannot replay old measurements.
+
+Distinguish current receiver count from measurements actually applied. If one
+of four receivers updates, show four current readings and one applied range.
+If none updates, show a [retained estimate](retained-track.png) without a new
+fit or residuals. Keep the horizontal ellipse available. It describes the selected floor model only,
+excludes uncertainty about other floors and makes no calibrated coverage claim.
+
 ## Other locators and publication
 
 Rank current, established positive-confidence primary scenarios before explicit

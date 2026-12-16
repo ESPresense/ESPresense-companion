@@ -42,6 +42,32 @@ public class RangeTrackerTests
     private RangeTracker Start() => new(_down, _floors, Scan(_down, 0), _config.Filtering);
 
     [Test]
+    public void Reload_UsesNewNoiseWithoutReapplyingOldRanges()
+    {
+        var track = Start();
+        var reference = Start();
+        var scan = Scan(new Point3D(3, 3, 1), 1, 1);
+        track.Reload(_floors, new ConfigFiltering { MeasurementNoise = 100 });
+        Assert.That(track.Update(Scan(_down, 0), _start), Is.False);
+        reference.Update(scan, _start.AddSeconds(1));
+        track.Update(scan, _start.AddSeconds(1));
+        Assert.That(track.Position.DistanceTo(_down), Is.LessThan(reference.Position.DistanceTo(_down) / 10));
+    }
+
+    [Test]
+    public void Reload_NewFloorCanWinWithoutWaitingForTimeout()
+    {
+        var track = new RangeTracker(_down, [_floors[0]], Scan(_down, 0), _config.Filtering);
+        track.Reload(_floors, _config.Filtering);
+        for (int i = 1; i <= 20; i++)
+            track.Update(Scan(_up, i), _start.AddSeconds(i));
+        Assert.That(track.Floor, Is.SameAs(_floors[1]));
+        track.Reload([_floors[0]], _config.Filtering);
+        Assert.That(track.Floor, Is.SameAs(_floors[0]));
+        Assert.That(_floors[0].Contained(track.Position.Z), Is.True);
+    }
+
+    [Test]
     public void RepeatedAndOutOfOrderRangesHaveNoWeight()
     {
         var track = Start();

@@ -13,7 +13,8 @@ public class MultiFloorMultilateralizer : ILocate
 
     private readonly Device _device;
     private readonly State _state;
-    private readonly IWeighting _weighting;
+    private IWeighting _weighting;
+    private Config? _config;
 
     /// <summary>Replaces the configured weighting; tests use it to act between taking the readings and solving.</summary>
     internal IWeighting Weighting { init => _weighting = value; }
@@ -26,14 +27,22 @@ public class MultiFloorMultilateralizer : ILocate
         _logger = logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger<MultiFloorMultilateralizer>.Instance;
         _state = state;
 
-        // Load weighting from MultiFloor config, defaulting to Gaussian if not specified
-        _weighting = WeightingFactory.Create(state.Config?.Locators?.MultiFloor?.Weighting);
+        _config = state.Config;
+        _weighting = WeightingFactory.Create(_config?.Locators?.MultiFloor?.Weighting);
     }
 
     private RangeTracker? _track;
 
     public bool Locate(Scenario scenario)
     {
+        var config = _state.Config;
+        IEnumerable<Floor> ActiveFloors() => _state.Floors.Values.Where(f => f.Config == config);
+        if (config != _config)
+        {
+            _config = config;
+            _weighting = WeightingFactory.Create(config?.Locators?.MultiFloor?.Weighting);
+            _track?.Reload(ActiveFloors(), config?.Filtering ?? new ConfigFiltering());
+        }
         var readings = scenario.TakeReadings(_device);
         var now = DateTime.UtcNow;
         var nodes = readings.Where(r => r.LastHit <= now && r.Node.HasLocation &&
@@ -47,13 +56,13 @@ public class MultiFloorMultilateralizer : ILocate
             if (last == null) scenario.ClearPosition();
         }
 
-        double scale = 1;
+        bool initializing = _track == null;
         if (_track == null && nodes.Length >= MinimumReadings)
         {
             try
             {
-                var seed = Initialize(scenario, nodes, weights, out scale);
-                _track = new RangeTracker(seed, _state.Floors.Values, nodes, _state.Config?.Filtering ?? new ConfigFiltering());
+                var seed = Initialize(scenario, nodes, weights);
+                _track = new RangeTracker(seed, ActiveFloors(), nodes, config?.Filtering ?? new ConfigFiltering());
             }
             catch (Exception ex) when (ex is not ReadingsSupersededException)
             {
@@ -69,7 +78,7 @@ public class MultiFloorMultilateralizer : ILocate
         scenario.Minimum = nodes.Min(r => (double?)r.Distance);
         scenario.LastHit = last;
         scenario.Fixes = nodes.Length;
-        scenario.Scale = scale;
+        scenario.Scale = 1;
         scenario.Confidence = _track?.Confidence ?? 0;
         if (_track == null)
         {
@@ -82,28 +91,33 @@ public class MultiFloorMultilateralizer : ILocate
         scenario.SetFilteredPosition(point);
         scenario.Floor = _track.Floor;
         scenario.Room = SpatialUtils.FindRoomContaining(point, scenario.Floor);
-        scenario.Error = nodes.Average(r => Math.Pow(point.DistanceTo(r.Node.Location) * scale - r.Distance, 2));
-        scenario.Trace = LocatorTrace.Finished(scenario.Floor, nodes, weights, point, scale) with
+        var trace = initializing
+            ? LocatorTrace.Finished(scenario.Floor, nodes, weights, point, 1)
+            : _track.Applied.Length > 0
+                ? new LocatorTrace(LocatorOutcome.Solved, scenario.Floor, _track.Applied, point, 1)
+                : new LocatorTrace(LocatorOutcome.Retained, scenario.Floor, []);
+        scenario.Error = trace.Used.Average(r => (double?)Math.Pow(point.DistanceTo(r.Location) - r.Measured, 2));
+        scenario.Trace = trace with
         {
-            HorizontalCovariance = _track.HorizontalCovariance
+            HorizontalCovariance = _track.HorizontalCovariance,
+            AlreadyApplied = initializing ? [] : nodes.Except(trace.Used.Select(u => u.Link)).ToArray()
         };
         return moved;
     }
 
-    private static Point3D Initialize(Scenario scenario, DeviceToNode[] nodes, double[] weights, out double scale)
+    private static Point3D Initialize(Scenario scenario, DeviceToNode[] nodes, double[] weights)
     {
         var guess = Point3D.MidPoint(nodes[0].Node.Location, nodes[1].Node.Location);
-        var initial = Vector<double>.Build.DenseOfArray(new[] { guess.X, guess.Y, guess.Z, 1.0 });
+        var initial = Vector<double>.Build.DenseOfArray(new[] { guess.X, guess.Y, guess.Z });
         var objective = ObjectiveFunction.Value(x =>
         {
             scenario.ThrowIfSuperseded();
             var point = new Point3D(x[0], x[1], x[2]);
-            return Math.Pow(5 * (1 - x[3]), 2) + nodes.Select((r, i) =>
-                weights[i] * Math.Pow(point.DistanceTo(r.Node.Location) * x[3] - r.Distance, 2)).Sum();
+            return nodes.Select((r, i) =>
+                weights[i] * Math.Pow(point.DistanceTo(r.Node.Location) - r.Distance, 2)).Sum();
         });
         var result = new NelderMeadSimplex(1e-7, 10000).FindMinimum(objective, initial).MinimizingPoint;
-        if (result.Any(v => !double.IsFinite(v))) throw new ArithmeticException("Nonfinite initial position");
-        scale = result[3];
+        if (result.Any(v => !double.IsFinite(v))) throw new ArithmeticException("Invalid initial position");
         return new Point3D(result[0], result[1], result[2]);
     }
 }

@@ -9,8 +9,8 @@ namespace ESPresense.Locators;
 internal sealed class RangeTracker
 {
     private readonly Dictionary<string, DateTime> _consumed = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Estimate[] _models;
-    private readonly ConfigFiltering _settings;
+    private Estimate[] _models = [];
+    private ConfigFiltering _settings;
     private readonly Dictionary<string, DateTime> _support = new(StringComparer.OrdinalIgnoreCase);
     private Estimate _selected;
     private Estimate? _challenger;
@@ -26,18 +26,38 @@ internal sealed class RangeTracker
     public int Confidence => Math.Clamp((int)Math.Round(100 / (1 + Math.Sqrt(Variance))), 2, 99);
     public DateTime LastHit => _time;
 
+    public LocatorTraceNode[] Applied { get; private set; } = [];
+
     public RangeTracker(Point3D seed, IEnumerable<Floor> floors, DeviceToNode[] initial, ConfigFiltering settings)
     {
         _settings = settings;
-        var bounded = floors.Where(f => f.Bounds is { Length: >= 2 } b && b[1].Z > b[0].Z)
-            .OrderBy(f => f.Id, StringComparer.Ordinal).ToArray();
-        var first = SpatialUtils.FindFloorsAt(seed.Z, bounded).FirstOrDefault();
-        _models = bounded.Length == 0 ? [new Estimate(null, seed)] :
-            bounded.Select(f => new Estimate(f, seed)).ToArray();
-        _selected = _models.First(m => m.Floor == first);
+        _selected = Reconcile(floors, seed);
         foreach (var range in initial)
             _consumed[range.Node.Id] = range.LastHit!.Value;
         _time = _consumed.Values.Max();
+    }
+
+    public void Reload(IEnumerable<Floor> floors, ConfigFiltering settings)
+    {
+        _settings = settings;
+        _selected = Reconcile(floors, Position);
+    }
+
+    private Estimate Reconcile(IEnumerable<Floor> floors, Point3D seed)
+    {
+        var bounded = floors.Where(f => f.Bounds is { Length: >= 2 } b && b[1].Z >= b[0].Z)
+            .OrderBy(f => f.Id, StringComparer.Ordinal).ToArray();
+        var next = bounded.Cast<Floor?>().DefaultIfEmpty().Select(f =>
+            _models.FirstOrDefault(m => m.Matches(f)) ?? new Estimate(f, seed)).ToArray();
+        if (!_models.SequenceEqual(next))
+        {
+            _challenger = null;
+            _support.Clear();
+            foreach (var model in next) model.Score = 0;
+        }
+        _models = next;
+        var first = SpatialUtils.FindFloorsAt(seed.Z, bounded).FirstOrDefault();
+        return next.FirstOrDefault(m => m == _selected) ?? next.First(m => m.Floor == first);
     }
 
     public bool Update(DeviceToNode[] readings, DateTime now, double[]? weights = null)
@@ -45,6 +65,8 @@ internal sealed class RangeTracker
         var fresh = readings.Select((reading, index) => (reading, index))
             .Where(x => x.reading.LastHit > _consumed.GetValueOrDefault(x.reading.Node.Id))
             .OrderBy(x => x.reading.LastHit).ThenBy(x => x.reading.Node.Id, StringComparer.Ordinal).ToArray();
+        Applied = fresh.Select(x => new LocatorTraceNode(x.reading, x.reading.Node.Location,
+            x.reading.Distance, weights?[x.index])).ToArray();
         if (fresh.Length == 0) return false;
 
         double maxWeight = weights?.Max() ?? 1;
@@ -100,26 +122,35 @@ internal sealed class RangeTracker
         public double Score { get; set; }
         public double Evidence { get; private set; }
 
+        private readonly double? _lower;
+        private readonly double? _upper;
+
+        public bool Matches(Floor? floor) => Floor == floor &&
+            _lower == floor?.Bounds?[0].Z && _upper == floor?.Bounds?[1].Z;
+
         public Estimate(Floor? floor, Point3D seed)
         {
             Floor = floor;
+            _lower = floor?.Bounds?[0].Z;
+            _upper = floor?.Bounds?[1].Z;
+            if (_lower.HasValue && _lower == _upper) Covariance[2, 2] = 0;
             Position = Constrain(seed);
         }
 
         private Point3D Constrain(Point3D p)
         {
-            if (Floor?.Bounds is not { Length: >= 2 } b) return p;
-            double margin = Math.Min(0.05, (b[1].Z - b[0].Z) / 4);
-            return new Point3D(p.X, p.Y, Math.Clamp(p.Z, b[0].Z + margin, b[1].Z - margin));
+            if (_lower is not double lower || _upper is not double upper) return p;
+            double margin = Math.Min(0.05, (upper - lower) / 4);
+            return new Point3D(p.X, p.Y, Math.Clamp(p.Z, lower + margin, upper - margin));
         }
 
         public void Observe(Point3D node, double range, double drift, double noise, double dt)
         {
             Covariance[0, 0] += drift;
             Covariance[1, 1] += drift;
-            if (Floor?.Bounds is { Length: >= 2 } b)
+            if (_lower is double lower && _upper is double upper)
             {
-                double height = b[0].Z + Math.Min(1, (b[1].Z - b[0].Z) / 2);
+                double height = lower + Math.Min(1, (upper - lower) / 2);
                 double decay = Math.Exp(-dt / 10);
                 Position = new Point3D(Position.X, Position.Y, height + decay * (Position.Z - height));
                 for (int i = 0; i < 3; i++)
@@ -128,7 +159,7 @@ internal sealed class RangeTracker
                     Covariance[2, i] *= decay;
                 }
             }
-            Covariance[2, 2] += drift * 0.12;
+            if (_lower == null || _lower != _upper) Covariance[2, 2] += drift * 0.12;
             var delta = Position - node;
             double distance = delta.Length;
             double residual = range - distance;
