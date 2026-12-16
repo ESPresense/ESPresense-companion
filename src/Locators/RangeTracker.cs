@@ -8,7 +8,7 @@ namespace ESPresense.Locators;
 /// <summary>One range EKF per floor. See specs/fusion.md.</summary>
 internal sealed class RangeTracker
 {
-    private readonly Dictionary<string, DateTime> _consumed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (DateTime Time, double Distance)> _consumed = new(StringComparer.OrdinalIgnoreCase);
     private Estimate[] _models = [];
     private ConfigFiltering _settings;
     private readonly Dictionary<string, DateTime> _support = new(StringComparer.OrdinalIgnoreCase);
@@ -38,8 +38,8 @@ internal sealed class RangeTracker
         _settings = settings;
         _selected = Reconcile(floors, seed);
         foreach (var range in initial)
-            _consumed[range.Node.Id] = range.LastHit!.Value;
-        _time = _consumed.Values.Max();
+            _consumed[range.Node.Id] = (range.LastHit!.Value, range.Distance);
+        _time = _consumed.Values.Max(r => r.Time);
         _reportTime = now ?? _time;
     }
 
@@ -70,20 +70,26 @@ internal sealed class RangeTracker
     {
         _reportTime = now;
         var fresh = readings.Select((reading, index) => (reading, index))
-            .Where(x => x.reading.LastHit > _consumed.GetValueOrDefault(x.reading.Node.Id))
+            .Where(x => x.reading.LastHit > _consumed.GetValueOrDefault(x.reading.Node.Id).Time)
             .OrderBy(x => x.reading.LastHit).ThenBy(x => x.reading.Node.Id, StringComparer.Ordinal).ToArray();
         Applied = fresh.Select(x => new LocatorTraceNode(x.reading, x.reading.Node.Location,
             x.reading.Distance, weights?[x.index])).ToArray();
         if (fresh.Length == 0) return false;
 
+        var close = fresh.Select(x => x.reading)
+            .Where(r => r.Distance <= 1 && now - r.LastHit <= TimeSpan.FromSeconds(6)
+                && _consumed.TryGetValue(r.Node.Id, out var prior) && prior.Distance <= 1
+                && r.LastHit - prior.Time <= TimeSpan.FromSeconds(6)
+                && Math.Abs(r.Distance - prior.Distance) <= Math.Sqrt(Math.Max(0.1, _settings.MeasurementNoise)))
+            .MinBy(r => r.Distance);
         double maxWeight = weights?.Max() ?? 1;
         foreach (var (r, index) in fresh)
         {
             var time = r.LastHit!.Value;
-            _consumed[r.Node.Id] = time;
+            _consumed[r.Node.Id] = (time, r.Distance);
             double dt = Math.Max(0, (time - _time).TotalSeconds);
             if (time > _time) _time = time;
-            var drift = Drift(dt);
+            var drift = close != null ? dt * Math.Max(0, _settings.ProcessNoise) : Drift(dt);
             double age = Math.Max(0, (now - time).TotalSeconds);
             double noise = Math.Max(0.1, _settings.MeasurementNoise) + Math.Pow(0.18 * r.Distance, 2)
                 + Math.Pow(Speed * age, 2);
@@ -92,7 +98,10 @@ internal sealed class RangeTracker
             if (weights != null && maxWeight > 0)
                 noise /= Math.Clamp(weights[index] / maxWeight, 0.1, 1);
             foreach (var model in _models)
+            {
                 model.Observe(r.Node.Location, r.Distance, drift, noise, dt);
+                if (r == close) model.LimitVariance(r.Distance * r.Distance + noise);
+            }
             if (_models.Length > 1) CompareFloors(r.Node.Id);
         }
         return true;
@@ -155,6 +164,19 @@ internal sealed class RangeTracker
             if (_lower == null) return Covariance[2, 2] + drift * 0.12;
             if (_lower == _upper) return 0;
             return Covariance[2, 2] * Math.Exp(-2 * dt / 10) + drift * 0.12;
+        }
+
+        public void LimitVariance(double bound)
+        {
+            if (Covariance.Trace() <= bound) return;
+            var eigen = Covariance.Evd(Symmetricity.Symmetric);
+            for (int i = 0; i < 3; i++)
+            {
+                var excess = eigen.EigenValues[i].Real - bound;
+                if (excess <= 0) continue;
+                var axis = eigen.EigenVectors.Column(i);
+                Covariance -= excess * axis.OuterProduct(axis);
+            }
         }
 
         public void Observe(Point3D node, double range, double drift, double noise, double dt)

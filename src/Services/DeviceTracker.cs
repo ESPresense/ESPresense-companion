@@ -23,6 +23,7 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
     // Coalescing work sets: a device heard by N nodes is marked N times but processed/located once per pass.
     private readonly DirtyDeviceSet _toProcess = new();
     private readonly DirtyDeviceSet _toLocate = new();
+    private readonly RangeRounds _rounds = new();
 
     // Discovery ids whose retained config we cleared ourselves (untrack). The clear echoes back through our own
     // subscription and must not be mistaken for an external delete. Entries expire after SelfClearTtl.
@@ -82,7 +83,14 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
         var processTask = ProcessDevicesAsync(stoppingToken);
         var idleCheckTask = CheckIdleDevicesAsync(stoppingToken);
 
-        await Task.WhenAll(processTask, idleCheckTask);
+        await Task.WhenAll(processTask, idleCheckTask, WakeRoundsAsync(stoppingToken));
+    }
+
+    private async Task WakeRoundsAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(50));
+        while (await timer.WaitForNextTickAsync(ct))
+            _rounds.WakeDue(state, _toProcess, Environment.TickCount64);
     }
 
     /// <summary>
@@ -212,6 +220,8 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
                 tele.UpdateDevicesCount(state.Devices.Count);
                 var moved = device.Nodes.GetOrAdd(arg.NodeId, f => new DeviceToNode(device, rx)).ReadMessage(arg.Payload);
                 if (moved) tele.IncrementMoved();
+                if ((device.Track || device.Check) && !device.IsAnchored && device.Scenarios.Any(s => s.IsMultiFloor))
+                    _rounds.Receive(device, rx, Environment.TickCount64, DateTime.UtcNow);
                 _toProcess.Mark(device.Id);
             }
             else
@@ -229,6 +239,7 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
             if (stoppingToken.IsCancellationRequested) break;
             if (!state.Devices.TryGetValue(deviceId, out var device)) continue; // removed while pending
             var trackChanged = await CheckDeviceAsync(device);
+            if (_rounds.ShouldWait(device, Environment.TickCount64)) continue;
             if (device.Track)
                 MarkForLocate(device.Id);
             else

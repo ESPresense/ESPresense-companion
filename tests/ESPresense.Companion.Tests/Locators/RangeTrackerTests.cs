@@ -139,6 +139,47 @@ public class RangeTrackerTests
     }
 
     [Test]
+    public void OnlyCorroboratedRecentCloseRangesBoundSidewaysVariance()
+    {
+        var near = new Point3D(0.3, 0, 0.5);
+        double Sideways(Point3D start, int interval, int age)
+        {
+            var track = new RangeTracker(start, _floors, Scan(start, 0), _config.Filtering);
+            track.Update(Scan(near, interval, 1), _start.AddSeconds(interval + age));
+            return track.HorizontalCovariance.Yy;
+        }
+        Assert.That(Sideways(near, 5, 0), Is.InRange(0.19, 0.20));
+        Assert.That(Sideways(new Point3D(3, 0, 0.5), 5, 0), Is.GreaterThan(1));
+        Assert.That(Sideways(near, 7, 0), Is.GreaterThan(1));
+        Assert.That(Sideways(near, 5, 7), Is.GreaterThan(1));
+    }
+
+    [Test]
+    public void StableCloseRangeLimitsDriftWithoutBlockingDeparture()
+    {
+        var dock = new Point3D(0.3, 0, 0.5);
+        var track = new RangeTracker(dock, _floors, Scan(dock, 0), _config.Filtering);
+        double peak = 0;
+        for (int i = 1; i <= 20; i++)
+        {
+            var scan = Scan(dock, i * 5);
+            for (int j = 1; j < scan.Length; j++)
+            {
+                scan[j].Distance += i % 2 == 0 ? 3 : -3;
+                scan[j].DistVar = 9;
+            }
+            track.Update(scan, _start.AddSeconds(i * 5));
+            Assert.That(track.Applied, Has.Length.EqualTo(8));
+            peak = Math.Max(peak, track.Position.DistanceTo(dock));
+        }
+        TestContext.Out.WriteLine($"Peak dock excursion: {peak:F3} m");
+        Assert.That(peak, Is.LessThan(0.8));
+        for (int i = 1; i <= 10; i++)
+            track.Update(Scan(new Point3D(0.3 + i * 0.3, 0, 0.5), 100 + i), _start.AddSeconds(100 + i));
+        Assert.That(track.Position.X, Is.GreaterThan(2.6));
+    }
+
+    [Test]
     public void ThreeReceiversFollowMotion()
     {
         var track = Start();

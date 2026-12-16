@@ -15,7 +15,7 @@ public class NadarayaWatsonMultilateralizer(Device device, Floor floor, State st
 
     public bool Locate(Scenario scenario)
     {
-        var heard = device.CurrentReadings()
+        var heard = scenario.TakeReadings(device)
             .Where(n => n.Node?.Floors?.Contains(floor) ?? false)
             .OrderBy(n => n.Distance)
             .ToArray();

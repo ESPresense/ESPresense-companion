@@ -73,7 +73,8 @@ public class Device
     {
         get
         {
-            var lastSeen = (IsAnchored ? null : BestScenario?.LastHit) ?? Nodes.Values.Max(a => a.LastHit);
+            var lastSeen = Nodes.Values.Max(a => a.LastHit);
+            if (!IsAnchored && BestScenario?.LastHit is { } hit && (lastSeen == null || hit > lastSeen)) lastSeen = hit;
             if (_lastSeen == null || lastSeen > _lastSeen) _lastSeen = lastSeen;
             return _lastSeen;
         }

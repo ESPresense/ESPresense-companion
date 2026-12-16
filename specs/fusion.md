@@ -29,6 +29,28 @@ range from Entry alone can refine the estimate along that direction. It does not
 snap the map pin to Entry. Once all readings expire, publish `not_home`, even
 without another message. Idle processing must include zero-confidence devices.
 
+## Collecting receiver reports
+
+Update last seen at ingress. For a live, unanchored MultiFloor device, collect
+reports for one second from the first arrival. Reports normally arrive about
+five seconds apart per receiver, with earlier updates during movement. Publishing
+a separate correction after every packet exposes intermediate positions to room
+automations. Waiting a full cycle on every pass delays doorway crossings.
+
+If a receiver within one metre reported within the last six seconds, allow up
+to five seconds from the first arrival for it to report again. A sub-metre
+range confines the tag to a small region that noisy distant receivers cannot
+resolve. Give peers up to one second after that close receiver reports, even
+if it now reports a longer distance. Never extend the original deadline.
+Limit the wait to half the device timeout. Use a monotonic timer so a silent
+receiver cannot strand a lone report or delay another device.
+
+At worker pickup, share one snapshot across scenarios. Keep the latest current
+range per receiver, including newly heard receivers. Use current ranges to
+initialize and only unapplied timestamps to correct an established track.
+An arrival during a solve belongs to the next pass. During a lease outage
+coalesce pending work by device and evaluate freshness when processing resumes.
+
 ## Measurement and floor evidence
 
 Maintain an extended Kalman position estimate and covariance for each bounded
@@ -67,7 +89,26 @@ A larger receiver count alone does not establish accuracy.
 
 For elapsed seconds `dt` and expected speed `v` (at least 0.1 m/s), add
 `dt × (v² + process_noise)` to each horizontal variance and 12% of that to
-vertical variance. At range `d`, use `max(0.1, measurement_noise) + (0.18d)²
+vertical variance. When two consecutive ranges from the same receiver are
+within one metre and agree within one measurement standard deviation, use
+only process noise for that update's drift. Require both a reporting interval
+and a latest sample age of at most six seconds. The metre bounds the ambiguity
+of a close range. Agreement alone at a distant receiver still allows substantial
+sideways movement. Restore the speed allowance on departure or loss of that
+evidence. Never reduce the uncertainty projected through silence.
+
+A new, uncorroborated short range from another receiver cannot displace
+this evidence. Choose the shortest range among the corroborated pairs.
+
+A linearized range update only reduces uncertainty along the receiver direction.
+Near a receiver the curvature of the range sphere matters. A 30 cm range
+cannot leave several metres of sideways uncertainty. For a stable close range,
+bound each principal variance after the correction by the expected squared
+radius (range squared plus measurement variance). This limits how much a
+distant report can pull sideways without assigning the receiver's position
+to the tag or counting the range twice.
+
+At range `d`, use `max(0.1, measurement_noise) + (0.18d)²
 + (v × age)² + min(distance_variance, d² + 0.1)` before rank weighting.
 These defaults express uncertainty in square metres. Beyond three predicted
 standard deviations, inflate the innovation variance and cap the residual's

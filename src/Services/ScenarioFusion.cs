@@ -14,8 +14,9 @@ public static class ScenarioFusion
     public static FusionResult Update(Device device, ConfigFiltering filtering, DateTime now)
     {
         device.LastCalculated = now;
+        var readings = device.Scenarios.Any(s => s.IsMultiFloor) ? device.CurrentReadings() : null;
         var located = device.Scenarios.AsParallel()
-            .Select(s => (Scenario: s, Moved: s.Locate()))
+            .Select(s => (Scenario: s, Moved: s.Locate(readings)))
             .ToArray();
 
         var current = device.Scenarios.Where(s => s.Current && s.HasPosition).ToList();

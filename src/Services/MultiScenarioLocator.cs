@@ -77,7 +77,11 @@ public class MultiScenarioLocator(DeviceTracker dl,
 
                     await foreach (var device in dl.GetConsumingEnumerable(stoppingToken))
                     {
-                        if (!lease.HasLease()) break;
+                        if (!lease.HasLease())
+                        {
+                            dl.MarkForLocate(device.Id);
+                            break;
+                        }
 
                         await ProcessDevice(device, stoppingToken);
                     }
