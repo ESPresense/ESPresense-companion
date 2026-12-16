@@ -86,11 +86,18 @@ pin the estimate at that height. Ignore inverted bounds. After configuration
 reload, apply new filtering and rank weights on the next measurement. Reconcile
 floor models with the active map, preserving unchanged estimates and consumed
 timestamps so a settings edit cannot replay old measurements.
+Validate the entire map before updating live floors, rooms or nodes. A room
+point missing its Y coordinate rejects the reload and leaves the previous map
+usable. Otherwise a partial update could hide a floor from the next solve.
 
 Distinguish current receiver count from measurements actually applied. If one
 of four receivers updates, show four current readings and one applied range.
 If none updates, show a [retained estimate](retained-track.png) without a new
-fit or residuals. Keep the horizontal ellipse available. It describes the selected floor model only,
+fit or residuals. Project confidence and the horizontal ellipse to the time of
+the pass. Ten seconds without a new range increases uncertainty because the
+tag may have moved. Keep the estimate at measurement time so repeated passes
+cannot count that interval twice when a new range arrives.
+The ellipse describes the selected floor model only,
 excludes uncertainty about other floors and makes no calibrated coverage claim.
 
 ## Other locators and publication

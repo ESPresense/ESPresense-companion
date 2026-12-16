@@ -62,7 +62,7 @@ public class MultiFloorMultilateralizer : ILocate
             try
             {
                 var seed = Initialize(scenario, nodes, weights);
-                _track = new RangeTracker(seed, ActiveFloors(), nodes, config?.Filtering ?? new ConfigFiltering());
+                _track = new RangeTracker(seed, ActiveFloors(), nodes, config?.Filtering ?? new ConfigFiltering(), now);
             }
             catch (Exception ex) when (ex is not ReadingsSupersededException)
             {

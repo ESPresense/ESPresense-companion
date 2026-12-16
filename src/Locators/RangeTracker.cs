@@ -16,25 +16,31 @@ internal sealed class RangeTracker
     private Estimate? _challenger;
     private DateTime _challengeSince;
     private DateTime _time;
+    private DateTime _reportTime;
+
+    private double Speed => Math.Max(0.1, _settings.MaxVelocity);
+    private double Drift(double seconds) => seconds * (Speed * Speed + Math.Max(0, _settings.ProcessNoise));
+    private double Age => Math.Max(0, (_reportTime - _time).TotalSeconds);
 
     public Point3D Position => _selected.Position;
     public Floor? Floor => _selected.Floor;
     public (double Xx, double Xy, double Yy) HorizontalCovariance =>
-        (_selected.Covariance[0, 0], _selected.Covariance[0, 1], _selected.Covariance[1, 1]);
+        (_selected.Covariance[0, 0] + Drift(Age), _selected.Covariance[0, 1], _selected.Covariance[1, 1] + Drift(Age));
 
-    public double Variance => _selected.Covariance.Trace();
+    public double Variance => HorizontalCovariance.Xx + HorizontalCovariance.Yy + _selected.VerticalVariance(Age, Drift(Age));
     public int Confidence => Math.Clamp((int)Math.Round(100 / (1 + Math.Sqrt(Variance))), 2, 99);
     public DateTime LastHit => _time;
 
     public LocatorTraceNode[] Applied { get; private set; } = [];
 
-    public RangeTracker(Point3D seed, IEnumerable<Floor> floors, DeviceToNode[] initial, ConfigFiltering settings)
+    public RangeTracker(Point3D seed, IEnumerable<Floor> floors, DeviceToNode[] initial, ConfigFiltering settings, DateTime? now = null)
     {
         _settings = settings;
         _selected = Reconcile(floors, seed);
         foreach (var range in initial)
             _consumed[range.Node.Id] = range.LastHit!.Value;
         _time = _consumed.Values.Max();
+        _reportTime = now ?? _time;
     }
 
     public void Reload(IEnumerable<Floor> floors, ConfigFiltering settings)
@@ -62,6 +68,7 @@ internal sealed class RangeTracker
 
     public bool Update(DeviceToNode[] readings, DateTime now, double[]? weights = null)
     {
+        _reportTime = now;
         var fresh = readings.Select((reading, index) => (reading, index))
             .Where(x => x.reading.LastHit > _consumed.GetValueOrDefault(x.reading.Node.Id))
             .OrderBy(x => x.reading.LastHit).ThenBy(x => x.reading.Node.Id, StringComparer.Ordinal).ToArray();
@@ -76,11 +83,10 @@ internal sealed class RangeTracker
             _consumed[r.Node.Id] = time;
             double dt = Math.Max(0, (time - _time).TotalSeconds);
             if (time > _time) _time = time;
-            var speed = Math.Max(0.1, _settings.MaxVelocity);
-            var drift = dt * (speed * speed + Math.Max(0, _settings.ProcessNoise));
+            var drift = Drift(dt);
             double age = Math.Max(0, (now - time).TotalSeconds);
             double noise = Math.Max(0.1, _settings.MeasurementNoise) + Math.Pow(0.18 * r.Distance, 2)
-                + Math.Pow(speed * age, 2);
+                + Math.Pow(Speed * age, 2);
             if (r.DistVar is > 0 and < double.PositiveInfinity)
                 noise += Math.Min(r.DistVar.Value, r.Distance * r.Distance + 0.1);
             if (weights != null && maxWeight > 0)
@@ -144,8 +150,16 @@ internal sealed class RangeTracker
             return new Point3D(p.X, p.Y, Math.Clamp(p.Z, lower + margin, upper - margin));
         }
 
+        public double VerticalVariance(double dt, double drift)
+        {
+            if (_lower == null) return Covariance[2, 2] + drift * 0.12;
+            if (_lower == _upper) return 0;
+            return Covariance[2, 2] * Math.Exp(-2 * dt / 10) + drift * 0.12;
+        }
+
         public void Observe(Point3D node, double range, double drift, double noise, double dt)
         {
+            Covariance[2, 2] = VerticalVariance(dt, drift);
             Covariance[0, 0] += drift;
             Covariance[1, 1] += drift;
             if (_lower is double lower && _upper is double upper)
@@ -153,13 +167,12 @@ internal sealed class RangeTracker
                 double height = lower + Math.Min(1, (upper - lower) / 2);
                 double decay = Math.Exp(-dt / 10);
                 Position = new Point3D(Position.X, Position.Y, height + decay * (Position.Z - height));
-                for (int i = 0; i < 3; i++)
+                for (int i = 0; i < 2; i++)
                 {
                     Covariance[i, 2] *= decay;
                     Covariance[2, i] *= decay;
                 }
             }
-            if (_lower == null || _lower != _upper) Covariance[2, 2] += drift * 0.12;
             var delta = Position - node;
             double distance = delta.Length;
             double residual = range - distance;

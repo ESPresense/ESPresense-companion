@@ -196,6 +196,36 @@ public class MultiFloorMultilateralizerTests
         Assert.That(scenario.Location.Z, Is.Zero);
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public void RejectedReloadPreservesTheActiveMap(bool badRoom)
+    {
+        var original = new Config
+        {
+            Floors = [new ConfigFloor { Id = "ground", Name = "Ground", Bounds = [[0, 0], [8, 8, 3]],
+                Rooms = [CreateRoom("Kitchen", [[0, 0], [4, 0], [4, 4], [0, 4]])] }],
+            Nodes = [new ConfigNode { Id = "n", Point = [1, 1, 1] }]
+        };
+        _state.Apply(original);
+        var floor = _state.Floors["ground"];
+        var room = floor.Rooms.Values.Single();
+        var invalid = new Config
+        {
+            Floors = [new ConfigFloor { Id = "ground", Name = "Changed", Bounds = [[0, 0], [8, 8, 9]],
+                Rooms = badRoom ? [CreateRoom("Kitchen", [[0], [4, 0], [4, 4]])] : [] }],
+            Nodes = [new ConfigNode { Id = "n", Point = [2, 2, 2] },
+                new ConfigNode { Id = "bad", Floors = badRoom ? ["ground"] : [null!] }]
+        };
+        Assert.Throws(badRoom ? typeof(IndexOutOfRangeException) : typeof(ArgumentNullException),
+            () => _state.Apply(invalid));
+        Assert.That(_state.Config, Is.SameAs(original));
+        Assert.That(_state.Floors["ground"].Config, Is.SameAs(original));
+        Assert.That(floor.Bounds![1].Z, Is.EqualTo(3));
+        Assert.That(room.Config, Is.SameAs(original));
+        Assert.That(_state.Nodes["n"].Location, Is.EqualTo(new Point3D(1, 1, 1)));
+        Assert.That(_state.Nodes.ContainsKey("bad"), Is.False);
+    }
+
     [Test]
     public void ActiveTrack_ReloadsMapAndExplainsOnlyNewRanges()
     {

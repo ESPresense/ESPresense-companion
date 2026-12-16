@@ -42,6 +42,30 @@ public class RangeTrackerTests
     private RangeTracker Start() => new(_down, _floors, Scan(_down, 0), _config.Filtering);
 
     [Test]
+    public void RetainedPassesProjectUncertaintyWithoutChangingNextUpdate()
+    {
+        var track = Start();
+        var reference = Start();
+        var initial = track.HorizontalCovariance;
+        var confidence = track.Confidence;
+        var scan = Scan(_down, 0);
+        track.Update(scan, _start.AddSeconds(5));
+        Assert.That(track.Update(scan, _start.AddSeconds(10)), Is.False);
+        var projected = track.HorizontalCovariance;
+        Assert.That(projected.Xx, Is.GreaterThan(initial.Xx));
+        Assert.That(projected.Yy, Is.GreaterThan(initial.Yy));
+        Assert.That(projected.Xy, Is.EqualTo(initial.Xy));
+        Assert.That(track.Confidence, Is.LessThan(confidence));
+        Assert.That(track.LastHit, Is.EqualTo(_start));
+        Assert.That(track.Applied, Is.Empty);
+        var fresh = Scan(new Point3D(3, 3, 1), 11, 1);
+        track.Update(fresh, _start.AddSeconds(11));
+        reference.Update(fresh, _start.AddSeconds(11));
+        Assert.That(track.Position, Is.EqualTo(reference.Position));
+        Assert.That(track.HorizontalCovariance, Is.EqualTo(reference.HorizontalCovariance));
+    }
+
+    [Test]
     public void Reload_UsesNewNoiseWithoutReapplyingOldRanges()
     {
         var track = Start();
@@ -73,8 +97,8 @@ public class RangeTrackerTests
         var track = Start();
         var scan = Scan(_down, 1, 3);
         track.Update(scan, _start.AddSeconds(1));
-        var variance = track.Variance;
         Assert.That(track.Update(scan, _start.AddSeconds(2)), Is.False);
+        var variance = track.Variance;
         Assert.That(track.Update(Scan(_up, 0), _start.AddSeconds(2)), Is.False);
         Assert.That(track.Variance, Is.EqualTo(variance));
         Assert.That(track.Position, Is.EqualTo(_down));

@@ -45,6 +45,13 @@ public class State
         // Build anything that can fail before touching state, so a bad config can't half-apply.
         var trackingRules = DeviceTrackingRules.FromConfig(c, _loggerFactory.CreateLogger<DeviceTrackingRules>());
 
+        var newKalmanSettings = KalmanFilterSettings.FromConfig(c.Filtering);
+        // Exercise the same conversions on detached objects before updating shared identities.
+        foreach (var floor in c.Floors ?? [])
+            new Floor().Update(c, floor);
+        foreach (var node in c.Nodes ?? [])
+            new Node(node.GetId(), NodeSourceType.Config).Update(c, node, GetFloorsByIds(node.Floors));
+
         if (!CalibrationExclusions.From(Config?.Nodes).SetEquals(CalibrationExclusions.From(c.Nodes)))
             ResetCalibrationMetrics();
         TrackingRules = trackingRules;
@@ -54,7 +61,6 @@ public class State
         Config = c;
 
         // Update Kalman filter settings and propagate to all devices
-        var newKalmanSettings = KalmanFilterSettings.FromConfig(c?.Filtering);
         if (!newKalmanSettings.Equals(KalmanSettings))
         {
             KalmanSettings = newKalmanSettings;
