@@ -1,0 +1,152 @@
+using ESPresense.Locators;
+using ESPresense.Models;
+using MathNet.Spatial.Euclidean;
+
+namespace ESPresense.Companion.Tests.Locators;
+
+[TestFixture]
+public class RangeTrackerTests
+{
+    private readonly DateTime _start = DateTime.UnixEpoch;
+    private readonly Point3D _down = new(2, 2, 1);
+    private readonly Point3D _up = new(2, 2, 4);
+    private readonly Config _config = new();
+    private readonly Device _device = new("test", null, TimeSpan.FromSeconds(30));
+    private readonly Floor[] _floors = [new(), new()];
+    private readonly Node[] _nodes = new Node[8];
+
+    [OneTimeSetUp]
+    public void Setup()
+    {
+        for (int i = 0; i < 2; i++)
+            _floors[i].Update(_config, new ConfigFloor
+            {
+                Id = $"f{i}", Name = $"floor{i}", Bounds = [[0, 0, i * 3], [8, 8, i * 3 + 3]]
+            });
+        for (int i = 0; i < 8; i++)
+        {
+            _nodes[i] = new Node($"n{i}", NodeSourceType.Config);
+            _nodes[i].Update(_config, new ConfigNode
+            {
+                Point = [i % 2 * 6, (i / 2 % 2) * 6, (i / 4) * 3 + 0.5]
+            }, _floors);
+        }
+    }
+
+    private DeviceToNode[] Scan(Point3D p, int second, int count = 8) =>
+        _nodes.Take(count).Select(n => new DeviceToNode(_device, n)
+        {
+            Distance = n.Location.DistanceTo(p), LastHit = _start.AddSeconds(second)
+        }).ToArray();
+
+    private RangeTracker Start() => new(_down, _floors, Scan(_down, 0), _config.Filtering);
+
+    [Test]
+    public void RepeatedAndOutOfOrderRangesHaveNoWeight()
+    {
+        var track = Start();
+        var scan = Scan(_down, 1, 3);
+        track.Update(scan, _start.AddSeconds(1));
+        var variance = track.Variance;
+        Assert.That(track.Update(scan, _start.AddSeconds(2)), Is.False);
+        Assert.That(track.Update(Scan(_up, 0), _start.AddSeconds(2)), Is.False);
+        Assert.That(track.Variance, Is.EqualTo(variance));
+        Assert.That(track.Position, Is.EqualTo(_down));
+    }
+
+    [Test]
+    public void UncertainAndOldMeasurementsPullLess()
+    {
+        double Pull(double variance, int latency)
+        {
+            var track = Start();
+            var scan = Scan(new Point3D(3, 3, 1), 1, 1);
+            scan[0].DistVar = variance;
+            track.Update(scan, _start.AddSeconds(1 + latency));
+            return track.Position.DistanceTo(_down);
+        }
+        Assert.That(Pull(20, 0), Is.LessThan(Pull(0, 0) / 3));
+        Assert.That(Pull(0, 10), Is.LessThan(Pull(0, 0) / 3));
+    }
+
+    [Test]
+    public void NoisyDropoutAndRecoveryStayLocal()
+    {
+        var track = Start();
+        var random = new Random(42);
+        double peak = 0;
+        for (int i = 1; i <= 120; i++)
+        {
+            var scan = Scan(_down, i, i % 2 == 0 ? 4 : 3);
+            foreach (var r in scan) r.Distance += (random.NextDouble() - 0.5) * 0.6;
+            if (i == 41) scan[0].Distance += 30;
+            track.Update(scan, _start.AddSeconds(i));
+            Assert.That(track.Floor, Is.SameAs(_floors[0]));
+            peak = Math.Max(peak, track.Position.DistanceTo(_down));
+        }
+        TestContext.Out.WriteLine($"Peak displacement: {peak:F3} m");
+        Assert.That(peak, Is.LessThan(1));
+    }
+
+    [Test]
+    public void ThreeReceiversFollowMotion()
+    {
+        var track = Start();
+        for (int i = 1; i <= 15; i++)
+            track.Update(Scan(new Point3D(2 + 0.2 * i, 2, 1), i, 3), _start.AddSeconds(i));
+        double error = track.Position.DistanceTo(new Point3D(5, 2, 1));
+        TestContext.Out.WriteLine($"Moving endpoint error: {error:F3} m");
+        Assert.That(error, Is.LessThan(0.8));
+    }
+
+    [Test]
+    public void OneReceiverCannotSwitchFloorsEvenAfterRepeatedReports()
+    {
+        var track = Start();
+        for (int i = 1; i <= 90; i++)
+        {
+            track.Update([Scan(_up, i)[4]], _start.AddSeconds(i));
+            Assert.That(track.Floor, Is.SameAs(_floors[0]));
+        }
+    }
+
+    [Test]
+    public void ATrackInitializedUpstairsCanDescend()
+    {
+        var track = new RangeTracker(_up, _floors, Scan(_up, 0), _config.Filtering);
+        for (int i = 1; i <= 25; i++)
+        {
+            var p = new Point3D(2, 2, Math.Max(1, 4 - 0.4 * i));
+            track.Update(Scan(p, i), _start.AddSeconds(i));
+        }
+        Assert.That(track.Floor, Is.SameAs(_floors[0]));
+        Assert.That(track.Position.DistanceTo(_down), Is.LessThan(0.6));
+    }
+
+    [Test]
+    public void UnobservedDirectionsRetainUncertainty()
+    {
+        var track = Start();
+        for (int i = 1; i <= 20; i++)
+            track.Update(Scan(_down, i, 1), _start.AddSeconds(i));
+        var (xx, xy, yy) = track.HorizontalCovariance;
+        Assert.That(xx + yy - 2 * xy, Is.GreaterThan(5 * (xx + yy + 2 * xy)));
+    }
+
+    [Test]
+    public void OneBadScanCannotSwitchFloorsButSustainedAscentCan()
+    {
+        var track = Start();
+        int first = 0;
+        for (int i = 1; i <= 35; i++)
+        {
+            track.Update(Scan(i == 5 || i >= 16 ? _up : _down, i), _start.AddSeconds(i));
+            if (i < 16) Assert.That(track.Floor, Is.SameAs(_floors[0]));
+            if (track.Floor == _floors[1] && first == 0) first = i;
+        }
+        TestContext.Out.WriteLine($"Floor switch delay: {first - 16} s");
+        Assert.That(first, Is.InRange(18, 28));
+        Assert.That(track.Floor, Is.SameAs(_floors[1]));
+        Assert.That(track.Position.DistanceTo(_up), Is.LessThan(0.6));
+    }
+}

@@ -32,11 +32,12 @@ public static class ScenarioFusion
             .OrderByDescending(s => s.Confidence)
             .FirstOrDefault();
 
-        if (kalmanSource != null)
+        if (kalmanSource is { IsRangeTrack: false, Confidence: > 0 })
             device.UpdateLocation(kalmanSource.Location);
 
-        // Predicted location from the updated Kalman filter (x̂ₖ|ₖ⁻¹)
-        var (predictedLocation, _) = device.KalmanFilter.GetPrediction();
+        var predictedLocation = kalmanSource is { IsRangeTrack: true }
+            ? kalmanSource.Location
+            : device.KalmanFilter.GetPrediction().PredictedLocation;
 
         foreach (var scenario in device.Scenarios)
         {
@@ -84,6 +85,17 @@ public static class ScenarioFusion
             .ThenBy(s => device.Scenarios.IndexOf(s))
             .FirstOrDefault();
 
+        if (best is { IsRangeTrack: true } or { Confidence: 0 })
+        {
+            if (device.BestScenario != best || device.KalmanFilter.Location != best.Location)
+                device.KalmanFilter.Reset(best.Location);
+            kalmanSource = best;
+        }
+        else if (best != null && kalmanSource is { IsRangeTrack: true })
+        {
+            kalmanSource = candidates.Where(s => !s.IsRangeTrack).MaxBy(s => s.Confidence)!;
+            device.UpdateLocation(kalmanSource.Location);
+        }
         device.BestScenario = best;
         return new FusionResult(best, moved, kalmanSource is { Confidence: > 0, Trace.Outcome: LocatorOutcome.Solved });
     }

@@ -142,6 +142,9 @@ public sealed record DeviceExplanation(
 
     private static ExplainedEllipse? Ellipse(LocatorTrace? trace)
     {
+        if (trace is { Fit: { } position, HorizontalCovariance: { } covariance })
+            return Ellipse(position, covariance.Xx, covariance.Xy, covariance.Yy);
+
         if (trace is not { Fit: { } fit, Used.Length: >= 3 } solved) return null;
 
         double weightSum = solved.Used.Sum(u => u.Weight ?? 0);
@@ -166,6 +169,11 @@ public sealed record DeviceExplanation(
         var variance = squared / (solved.Used.Length - 2);
         var (covXx, covXy, covYy) = (variance * yy / det, -variance * xy / det, variance * xx / det);
 
+        return Ellipse(fit, covXx, covXy, covYy);
+    }
+
+    private static ExplainedEllipse Ellipse(Point3D fit, double covXx, double covXy, double covYy)
+    {
         var mean = (covXx + covYy) / 2;
         var spread = Math.Sqrt(Math.Pow((covXx - covYy) / 2, 2) + covXy * covXy);
         return new ExplainedEllipse(

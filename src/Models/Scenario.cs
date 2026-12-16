@@ -131,6 +131,24 @@ public class Scenario(Config? config, ILocate locator, string? name)
         _kalmanLocation.Update(newLocation);
     }
 
+    internal bool IsRangeTrack => Locator is MultiFloorMultilateralizer && HasPosition;
+
+    internal void SetFilteredPosition(Point3D point)
+    {
+        LastLocation = Location;
+        HasPosition = true;
+        Fit = point;
+        _kalmanLocation.Reset(point);
+    }
+
+    internal void ClearPosition()
+    {
+        HasPosition = false;
+        Room = null;
+        Floor = null;
+        Error = null;
+    }
+
     public void ResetLocation(Point3D newLocation)
     {
         HasPosition = true;

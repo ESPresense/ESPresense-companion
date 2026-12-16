@@ -181,11 +181,20 @@ public class SparseReadingPresenceTests
         h.ExpireReadings();
         await h.Heard("node1", 2.83);
         await h.Locate();
-        Assert.That(primary.Confidence, Is.Zero);
         Assert.That(primary.Room?.Name, Is.EqualTo("Living Room"));
-        Assert.That(h.Device.BestScenario, Is.SameAs(nearest), "fallback immediately displaces a retained room");
-        Assert.That(h.Reported, Is.EqualTo("Entry"));
-        Assert.That(primary.WeightedConfidence, Is.Zero);
+        if (locator == "multi_floor")
+        {
+            Assert.That(h.Device.BestScenario, Is.SameAs(primary), "an initialized track accepts one range");
+            Assert.That(h.Reported, Is.EqualTo("Living Room"));
+            Assert.That(h.Device.Location, Is.EqualTo(primary.Location));
+        }
+        else
+        {
+            Assert.That(primary.Confidence, Is.Zero);
+            Assert.That(h.Device.BestScenario, Is.SameAs(nearest));
+            Assert.That(h.Reported, Is.EqualTo("Entry"));
+            Assert.That(primary.WeightedConfidence, Is.Zero);
+        }
 
         await h.HeardByAllFour();
         await h.Locate();
@@ -199,7 +208,7 @@ public class SparseReadingPresenceTests
     }
 
     [Test]
-    public async Task MultiFloor_UsesNearestNodeBelowFourReadings_AndSolvesAtFour()
+    public async Task MultiFloor_UsesNearestNodeUntilInitialized_ThenTracksThroughDropout()
     {
         await using var h = await Harness.StartAsync("multi_floor", nearestNode: true);
         h.Filtering.SmoothingWeight = 1;
@@ -228,10 +237,44 @@ public class SparseReadingPresenceTests
         h.Device.Nodes["node4"].LastHit = DateTime.UtcNow.AddMinutes(-1);
         await h.Locate();
         Assert.That(solved.Fixes, Is.EqualTo(3));
-        Assert.That(solved.Confidence, Is.Zero);
-        Assert.That(solved.Location, Is.EqualTo(position), "dropping to three readings must not produce a new solve");
-        Assert.That(h.Device.BestScenario!.IsNearestNode, Is.True);
+        Assert.That(solved.Location, Is.EqualTo(position), "expiration alone supplies no measurement");
+        Assert.That(h.Device.BestScenario, Is.SameAs(solved));
+        Assert.That(h.Reported, Is.EqualTo("Living Room"));
+        await h.HeardByAllFour();
+        await h.Locate();
+        Assert.That(h.Device.Location!.Value.DistanceTo(position), Is.LessThan(0.1));
+        Assert.That(h.Reported, Is.EqualTo("Living Room"));
+        h.ExpireReadings();
+        await h.Locate();
+        Assert.That(h.Reported, Is.EqualTo(DeviceReport.NotHome));
+        await h.Heard("node1", 2.83);
+        await h.Locate();
         Assert.That(h.Reported, Is.EqualTo("Entry"));
+    }
+
+    [Test]
+    public async Task ThreeReceivers_KeepFilteredPositionAndEllipseThroughRepeatedDropouts()
+    {
+        await using var h = await Harness.StartAsync("multi_floor", nearestNode: true);
+        await h.HeardByAllFour();
+        await h.Locate();
+        var start = h.Device.Location!.Value;
+        for (int pass = 0; pass < 10; pass++)
+        {
+            h.Device.Nodes["node4"].LastHit = DateTime.UtcNow.AddMinutes(-1);
+            await h.Heard("node1", 2.83);
+            await h.Heard("node2", 6.32);
+            await h.Heard("node3", 6.32);
+            await h.Locate();
+            Assert.That(h.Device.BestScenario!.Fixes, Is.EqualTo(3));
+            Assert.That(h.Device.BestScenario.IsNearestNode, Is.False);
+            Assert.That(h.Device.Location, Is.EqualTo(h.Device.BestScenario.Location));
+            Assert.That(DeviceExplanation.From(h.Device).Uncertainty, Is.Not.Null);
+            await h.Heard("node4", 8.62);
+            await h.Locate();
+            Assert.That(h.Device.Location!.Value.DistanceTo(start), Is.LessThan(0.1));
+        }
+        Assert.That(h.States, Is.EqualTo(new[] { "Living Room" }));
     }
 
     private sealed class Harness : IAsyncDisposable

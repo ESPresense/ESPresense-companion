@@ -24,6 +24,8 @@ public sealed record LocatorTrace(
     double Scale = 1,
     double? MaxDistance = null)
 {
+    internal (double Xx, double Xy, double Yy)? HorizontalCovariance { get; init; }
+
     public static LocatorTrace NoFix(Floor? floor, IEnumerable<DeviceToNode> nodes) =>
         new(LocatorOutcome.NoFix, floor, Snapshot(nodes, null));
 

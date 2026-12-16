@@ -31,7 +31,7 @@ public class MultiScenarioLocator(DeviceTracker dl,
         var wasAnchored = reported.BestScenario == DeviceReport.AnchoredScenario;
         var locationChanged = device.IsAnchored
             ? !wasAnchored || reported.Location != report.Location || FixChanged(reported.AnchorFix, report.AnchorFix)
-            : wasAnchored || fusion.Moved > 0;
+            : wasAnchored || fusion.Moved > 0 || (fusion.Best is { IsRangeTrack: true } && FixChanged(reported.Location, report.Location));
         if (!await publisher.PublishAsync(device, report, locationChanged, ct)) return;
 
         globalEventDispatcher.OnDeviceChanged(device, false);

@@ -156,7 +156,7 @@ public class MultiFloorMultilateralizerTests
     [TestCase(1)]
     [TestCase(2)]
     [TestCase(3)]
-    public void Locate_FewerThanFourNodes_PreservesLastPositionWithoutANewFix(int count)
+    public void Locate_UninitializedTrack_RetainsPlacementOnlyWhilePresent(int count)
     {
         var (ground, upstairs) = CreateTwoFloors();
         var device = new Device("test-device", null, TimeSpan.FromSeconds(30));
@@ -176,8 +176,8 @@ public class MultiFloorMultilateralizerTests
 
         Assert.That(moved, Is.False);
         Assert.That(scenario.Confidence, Is.EqualTo(0));
-        Assert.That(scenario.Room, Is.SameAs(room));
-        Assert.That(scenario.Floor, Is.SameAs(ground));
+        Assert.That(scenario.Room, Is.SameAs(count == 0 ? null : room));
+        Assert.That(scenario.Floor, Is.SameAs(count == 0 ? null : ground));
         Assert.That(scenario.Location, Is.EqualTo(previous));
         Assert.That(scenario.Fixes, Is.EqualTo(count));
         Assert.That(scenario.LastHit, Is.EqualTo(count == 0 ? (DateTime?)null : lastHit));

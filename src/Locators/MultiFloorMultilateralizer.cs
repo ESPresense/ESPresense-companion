@@ -1,5 +1,4 @@
 ﻿using ESPresense.Utils;
-using ESPresense.Extensions;
 using ESPresense.Models;
 using ESPresense.Weighting;
 using MathNet.Numerics.LinearAlgebra;
@@ -31,105 +30,80 @@ public class MultiFloorMultilateralizer : ILocate
         _weighting = WeightingFactory.Create(state.Config?.Locators?.MultiFloor?.Weighting);
     }
 
+    private RangeTracker? _track;
+
     public bool Locate(Scenario scenario)
     {
-        var confidence = scenario.Confidence;
-        double[]? solvedWeights = null;
-        var solver = new NelderMeadSimplex(1e-7, 10000);
-
-        double Error(IList<double> x, DeviceToNode dn) => (new Point3D(x[0], x[1], x[2]).DistanceTo(dn.Node!.Location)*x[3]) - dn.Distance;
-        var nodes = scenario.TakeReadings(_device).OrderBy(a => a.Distance).ToArray();
-        var weights = nodes.Select((dn, i) => _weighting.Get(i, nodes.Length)).ToArray();
-        var weightSum = weights.Sum();
-        if (weightSum <= 0) weightSum = 1;
-
-        var obj = ObjectiveFunction.Value(x =>
+        var readings = scenario.TakeReadings(_device);
+        var now = DateTime.UtcNow;
+        var nodes = readings.Where(r => r.LastHit <= now && r.Node.HasLocation &&
+            r.Distance is >= 0 and < double.PositiveInfinity && double.IsFinite(r.Node.Location.DistanceTo(default)))
+            .OrderBy(r => r.Distance).ThenBy(r => r.Node.Id, StringComparer.Ordinal).ToArray();
+        var weights = nodes.Select((_, i) => _weighting.Get(i, nodes.Length)).ToArray();
+        var last = nodes.Max(r => r.LastHit);
+        if (last == null || (_track != null && last - _track.LastHit >= _device.Timeout))
         {
-            scenario.ThrowIfSuperseded();
-            return Math.Pow(5*(1 - x[3]), 2) + nodes
-                .Select((dn, i) => new { err = Error(x, dn), weight = weights[i] })
-                .Sum(a => a.weight * Math.Pow(a.err, 2)) / weightSum;
-        });
-        var pos = nodes.Select(a => a.Node!.Location).ToList();
-
-        // Preserve presence and last-known placement without producing a new position.
-        if (pos.Count < MinimumReadings)
-        {
-            scenario.Minimum = nodes.Min(a => (double?)a.Distance);
-            scenario.LastHit = nodes.Max(a => a.LastHit);
-            scenario.Fixes = pos.Count;
-            scenario.Scale = 1;
-            confidence = 0;
+            _track = null;
+            if (last == null) scenario.ClearPosition();
         }
-        else
-        {
-            var guess = (confidence ?? 0) < 5 ? Point3D.MidPoint(pos[0], pos[1]) : scenario.Location;
 
+        double scale = 1;
+        if (_track == null && nodes.Length >= MinimumReadings)
+        {
             try
             {
-                var init = Vector<double>.Build.Dense(new double[]
-                {
-                    guess.X,
-                    guess.Y,
-                    guess.Z,
-                    scenario.Scale ?? 1.0
-                });
-                var result = solver.FindMinimum(obj, init);
-                scenario.UpdateLocation(new Point3D(result.MinimizingPoint[0], result.MinimizingPoint[1], result.MinimizingPoint[2]));
-                scenario.Scale = result.MinimizingPoint[3];
-                solvedWeights = weights;
-                scenario.Fixes = pos.Count;
-                scenario.Minimum = nodes.Min(a => (double?) a.Distance);
-                scenario.LastHit = nodes.Max(a => a.LastHit);
-                scenario.Error = result.FunctionInfoAtMinimum.Value;
-
-                if (nodes.Length >= 2)
-                {
-                    var measuredDistances = nodes.Select(dn => dn.Distance).ToList();
-                    var calculatedDistances = nodes.Select(dn => scenario.Location.DistanceTo(dn.Node!.Location)).ToList();
-                    scenario.PearsonCorrelation = MathUtils.CalculatePearsonCorrelation(measuredDistances, calculatedDistances);
-                }
-                else
-                {
-                    scenario.PearsonCorrelation = null; // Not enough data points
-                }
-
-                // Calculate number of possible nodes (all nodes since MultiFloor is floor-agnostic)
-                // Note: This includes offline nodes since we don't have NodeTelemetryStore access
-                int nodesPossibleTotal = _state.Nodes.Values.Count();
-
-                // Use the centralized confidence calculation
-                confidence = MathUtils.CalculateConfidence(
-                    scenario.Error,
-                    scenario.PearsonCorrelation,
-                    nodes.Length,
-                    nodesPossibleTotal
-                );
+                var seed = Initialize(scenario, nodes, weights, out scale);
+                _track = new RangeTracker(seed, _state.Floors.Values, nodes, _state.Config?.Filtering ?? new ConfigFiltering());
             }
             catch (Exception ex) when (ex is not ReadingsSupersededException)
             {
-                confidence = 1;
-                scenario.Scale = 1;
-                scenario.UpdateLocation(guess);
-                _logger.LogError("Error finding location for {Device}: {Message}", _device, ex.Message);
+                _logger.LogError(ex, "Error initializing range track for {Device}", _device);
             }
         }
+        else if (_track != null)
+        {
+            scenario.ThrowIfSuperseded();
+            _track.Update(nodes, now, weights);
+        }
 
-        scenario.Confidence = confidence;
-        scenario.Trace = pos.Count < MinimumReadings
-            ? LocatorTrace.NoFix(null, nodes)
-            : LocatorTrace.Finished(null, nodes, solvedWeights, scenario.Fit, scenario.Scale ?? 1);
+        scenario.Minimum = nodes.Min(r => (double?)r.Distance);
+        scenario.LastHit = last;
+        scenario.Fixes = nodes.Length;
+        scenario.Scale = scale;
+        scenario.Confidence = _track?.Confidence ?? 0;
+        if (_track == null)
+        {
+            scenario.Trace = LocatorTrace.NoFix(null, nodes);
+            return false;
+        }
 
-        if (confidence <= 0) return false;
-        if (Math.Abs(scenario.Location.DistanceTo(scenario.LastLocation)) < 0.1) return false;
+        var point = _track.Position;
+        bool moved = !scenario.HasPosition || scenario.Location.DistanceTo(point) >= 0.1;
+        scenario.SetFilteredPosition(point);
+        scenario.Floor = _track.Floor;
+        scenario.Room = SpatialUtils.FindRoomContaining(point, scenario.Floor);
+        scenario.Error = nodes.Average(r => Math.Pow(point.DistanceTo(r.Node.Location) * scale - r.Distance, 2));
+        scenario.Trace = LocatorTrace.Finished(scenario.Floor, nodes, weights, point, scale) with
+        {
+            HorizontalCovariance = _track.HorizontalCovariance
+        };
+        return moved;
+    }
 
-        // The solve is unbounded in z, so it can land below the lowest floor or between floors;
-        // fall back to the floor nearest in z so the device still gets a floor (and room) for the map and HA.
-        var floors = SpatialUtils.FindFloorsAt(scenario.Location.Z, _state.Floors.Values);
-        var room = floors.SelectMany(a => a.Rooms.Values).FirstOrDefault(a => a.Polygon?.EnclosesPoint(scenario.Location.ToPoint2D()) ?? false);
-        if (scenario.Room != room) scenario.Room = room;
-        scenario.Floor = room?.Floor ?? floors.FirstOrDefault();
-        _logger.LogDebug("New location {Device} {Room}@{Location}", _device, _device.Room?.Name ?? "Unknown", scenario.Location);
-        return true;
+    private static Point3D Initialize(Scenario scenario, DeviceToNode[] nodes, double[] weights, out double scale)
+    {
+        var guess = Point3D.MidPoint(nodes[0].Node.Location, nodes[1].Node.Location);
+        var initial = Vector<double>.Build.DenseOfArray(new[] { guess.X, guess.Y, guess.Z, 1.0 });
+        var objective = ObjectiveFunction.Value(x =>
+        {
+            scenario.ThrowIfSuperseded();
+            var point = new Point3D(x[0], x[1], x[2]);
+            return Math.Pow(5 * (1 - x[3]), 2) + nodes.Select((r, i) =>
+                weights[i] * Math.Pow(point.DistanceTo(r.Node.Location) * x[3] - r.Distance, 2)).Sum();
+        });
+        var result = new NelderMeadSimplex(1e-7, 10000).FindMinimum(objective, initial).MinimizingPoint;
+        if (result.Any(v => !double.IsFinite(v))) throw new ArithmeticException("Nonfinite initial position");
+        scale = result[3];
+        return new Point3D(result[0], result[1], result[2]);
     }
 }

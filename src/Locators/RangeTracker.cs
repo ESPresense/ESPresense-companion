@@ -1,0 +1,149 @@
+using ESPresense.Models;
+using ESPresense.Utils;
+using MathNet.Numerics.LinearAlgebra;
+using MathNet.Spatial.Euclidean;
+
+namespace ESPresense.Locators;
+
+/// <summary>One range EKF per floor. See specs/fusion.md.</summary>
+internal sealed class RangeTracker
+{
+    private readonly Dictionary<string, DateTime> _consumed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Estimate[] _models;
+    private readonly ConfigFiltering _settings;
+    private readonly Dictionary<string, DateTime> _support = new(StringComparer.OrdinalIgnoreCase);
+    private Estimate _selected;
+    private Estimate? _challenger;
+    private DateTime _challengeSince;
+    private DateTime _time;
+
+    public Point3D Position => _selected.Position;
+    public Floor? Floor => _selected.Floor;
+    public (double Xx, double Xy, double Yy) HorizontalCovariance =>
+        (_selected.Covariance[0, 0], _selected.Covariance[0, 1], _selected.Covariance[1, 1]);
+
+    public double Variance => _selected.Covariance.Trace();
+    public int Confidence => Math.Clamp((int)Math.Round(100 / (1 + Math.Sqrt(Variance))), 2, 99);
+    public DateTime LastHit => _time;
+
+    public RangeTracker(Point3D seed, IEnumerable<Floor> floors, DeviceToNode[] initial, ConfigFiltering settings)
+    {
+        _settings = settings;
+        var bounded = floors.Where(f => f.Bounds is { Length: >= 2 } b && b[1].Z > b[0].Z)
+            .OrderBy(f => f.Id, StringComparer.Ordinal).ToArray();
+        var first = SpatialUtils.FindFloorsAt(seed.Z, bounded).FirstOrDefault();
+        _models = bounded.Length == 0 ? [new Estimate(null, seed)] :
+            bounded.Select(f => new Estimate(f, seed)).ToArray();
+        _selected = _models.First(m => m.Floor == first);
+        foreach (var range in initial)
+            _consumed[range.Node.Id] = range.LastHit!.Value;
+        _time = _consumed.Values.Max();
+    }
+
+    public bool Update(DeviceToNode[] readings, DateTime now, double[]? weights = null)
+    {
+        var fresh = readings.Select((reading, index) => (reading, index))
+            .Where(x => x.reading.LastHit > _consumed.GetValueOrDefault(x.reading.Node.Id))
+            .OrderBy(x => x.reading.LastHit).ThenBy(x => x.reading.Node.Id, StringComparer.Ordinal).ToArray();
+        if (fresh.Length == 0) return false;
+
+        double maxWeight = weights?.Max() ?? 1;
+        foreach (var (r, index) in fresh)
+        {
+            var time = r.LastHit!.Value;
+            _consumed[r.Node.Id] = time;
+            double dt = Math.Max(0, (time - _time).TotalSeconds);
+            if (time > _time) _time = time;
+            var speed = Math.Max(0.1, _settings.MaxVelocity);
+            var drift = dt * (speed * speed + Math.Max(0, _settings.ProcessNoise));
+            double age = Math.Max(0, (now - time).TotalSeconds);
+            double noise = Math.Max(0.1, _settings.MeasurementNoise) + Math.Pow(0.18 * r.Distance, 2)
+                + Math.Pow(speed * age, 2);
+            if (r.DistVar is > 0 and < double.PositiveInfinity)
+                noise += Math.Min(r.DistVar.Value, r.Distance * r.Distance + 0.1);
+            if (weights != null && maxWeight > 0)
+                noise /= Math.Clamp(weights[index] / maxWeight, 0.1, 1);
+            foreach (var model in _models)
+                model.Observe(r.Node.Location, r.Distance, drift, noise, dt);
+            if (_models.Length > 1) CompareFloors(r.Node.Id);
+        }
+        return true;
+    }
+
+    private void CompareFloors(string receiver)
+    {
+        double peak = _models.Max(m => m.Score);
+        foreach (var m in _models) m.Score = Math.Max(-8, m.Score - peak);
+        var best = _models.MaxBy(m => m.Score)!;
+        if (best == _selected || best.Score - _selected.Score < 2)
+        {
+            _challenger = null;
+            return;
+        }
+        if (best != _challenger)
+        {
+            _challenger = best;
+            _challengeSince = _time;
+            _support.Clear();
+        }
+        if (best.Evidence > _selected.Evidence) _support[receiver] = _time;
+        if (_support.Values.Count(t => (_time - t).TotalSeconds <= 6) < 3 || (_time - _challengeSince).TotalSeconds < 2) return;
+        _selected = best;
+        _challenger = null;
+    }
+
+    private sealed class Estimate
+    {
+        public Floor? Floor { get; }
+        public Point3D Position { get; private set; }
+        public Matrix<double> Covariance { get; private set; } = Matrix<double>.Build.DenseDiagonal(3, 3, 1);
+        public double Score { get; set; }
+        public double Evidence { get; private set; }
+
+        public Estimate(Floor? floor, Point3D seed)
+        {
+            Floor = floor;
+            Position = Constrain(seed);
+        }
+
+        private Point3D Constrain(Point3D p)
+        {
+            if (Floor?.Bounds is not { Length: >= 2 } b) return p;
+            double margin = Math.Min(0.05, (b[1].Z - b[0].Z) / 4);
+            return new Point3D(p.X, p.Y, Math.Clamp(p.Z, b[0].Z + margin, b[1].Z - margin));
+        }
+
+        public void Observe(Point3D node, double range, double drift, double noise, double dt)
+        {
+            Covariance[0, 0] += drift;
+            Covariance[1, 1] += drift;
+            if (Floor?.Bounds is { Length: >= 2 } b)
+            {
+                double height = b[0].Z + Math.Min(1, (b[1].Z - b[0].Z) / 2);
+                double decay = Math.Exp(-dt / 10);
+                Position = new Point3D(Position.X, Position.Y, height + decay * (Position.Z - height));
+                for (int i = 0; i < 3; i++)
+                {
+                    Covariance[i, 2] *= decay;
+                    Covariance[2, i] *= decay;
+                }
+            }
+            Covariance[2, 2] += drift * 0.12;
+            var delta = Position - node;
+            double distance = delta.Length;
+            double residual = range - distance;
+            var h = Vector<double>.Build.DenseOfArray(new[] { delta.X, delta.Y, delta.Z }) / Math.Max(distance, 1e-6);
+            var projected = Covariance * h;
+            double innovation = noise + h.DotProduct(projected);
+            double squared = residual * residual / innovation;
+            Evidence = -0.5 * (Math.Min(squared, 9) + Math.Log(innovation));
+            Score = Score * Math.Exp(-dt / 6) + Evidence;
+
+            // Inflate R for outliers so they also reduce covariance less.
+            double denominator = innovation * Math.Max(1, squared / 9);
+            var step = projected * (residual / denominator);
+            Position = Constrain(Position + new Vector3D(step[0], step[1], step[2]));
+            Covariance -= projected.OuterProduct(projected) / denominator;
+        }
+    }
+}
