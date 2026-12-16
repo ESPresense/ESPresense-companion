@@ -155,6 +155,22 @@ public class RangeTrackerTests
     }
 
     [Test]
+    public void ClosePairConstrainsPeerOnlyPassUntilExpiryWithoutBeingReapplied()
+    {
+        var near = new Point3D(0.3, 0, 0.5);
+        var track = new RangeTracker(near, _floors, Scan(near, 0, 1), _config.Filtering);
+        track.Update(Scan(near, 5, 1), _start.AddSeconds(5));
+        var bound = track.HorizontalCovariance.Yy;
+        var peer = Scan(near, 7)[1];
+        peer.Distance = 0.2;
+        track.Update([peer], _start.AddSeconds(7));
+        Assert.That(track.Applied.Single().Link, Is.SameAs(peer));
+        Assert.That(track.HorizontalCovariance.Yy, Is.LessThanOrEqualTo(bound + 1e-9));
+        track.Update([Scan(near, 12)[1]], _start.AddSeconds(12));
+        Assert.That(track.HorizontalCovariance.Yy, Is.GreaterThan(1));
+    }
+
+    [Test]
     public void StableCloseRangeLimitsDriftWithoutBlockingDeparture()
     {
         var dock = new Point3D(0.3, 0, 0.5);
@@ -222,6 +238,47 @@ public class RangeTrackerTests
             track.Update(Scan(_down, i, 1), _start.AddSeconds(i));
         var (xx, xy, yy) = track.HorizontalCovariance;
         Assert.That(xx + yy - 2 * xy, Is.GreaterThan(5 * (xx + yy + 2 * xy)));
+    }
+
+    [Test]
+    public void PersistentReceiverErrorsStillAllowAscentAndDescent()
+    {
+        var random = new Random(248);
+        int misses = 0, falseSwitches = 0;
+        for (int trial = 0; trial < 80; trial++)
+        {
+            var nodes = Enumerable.Range(0, 8).Select(i =>
+            {
+                var node = new Node($"n{i}", NodeSourceType.Config);
+                node.Update(_config, new ConfigNode
+                {
+                    Point = [random.NextDouble() * 10, random.NextDouble() * 10, 3 * (i / 4) + 1]
+                }, _floors);
+                return node;
+            }).ToArray();
+            double x = 2 + random.NextDouble() * 6, y = 2 + random.NextDouble() * 6;
+            int start = trial % 2;
+            var from = new Point3D(x, y, 1 + 3 * start);
+            var to = new Point3D(x, y, 4 - 3 * start);
+            var bias = nodes.Select(_ => 0.8 + 0.4 * random.NextDouble()).ToArray();
+            DeviceToNode[] Observe(Point3D position, int t) => nodes.Select((node, i) =>
+                new DeviceToNode(_device, node)
+                {
+                    Distance = node.Location.DistanceTo(position) * bias[i] + 0.05 * random.NextDouble(),
+                    LastHit = _start.AddSeconds(t)
+                }).ToArray();
+
+            var track = new RangeTracker(from, _floors, Observe(from, 0), _config.Filtering);
+            for (int t = 5; t <= 150; t += 5)
+            {
+                track.Update(Observe(t <= 30 ? from : to, t), _start.AddSeconds(t));
+                if (t <= 30 && track.Floor != _floors[start]) falseSwitches++;
+            }
+            if (track.Floor != _floors[1 - start]) misses++;
+        }
+        TestContext.WriteLine($"False floor samples: {falseSwitches}, missed changes: {misses}/80");
+        Assert.That(falseSwitches, Is.Zero);
+        Assert.That(misses, Is.LessThanOrEqualTo(8));
     }
 
     [Test]

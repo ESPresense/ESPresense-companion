@@ -33,7 +33,9 @@ public class MultiFloorMultilateralizer : ILocate
 
     private RangeTracker? _track;
 
-    public bool Locate(Scenario scenario)
+    public bool Locate(Scenario scenario) => Locate(scenario, scenario.TakeReadings(_device), DateTime.UtcNow);
+
+    internal bool Locate(Scenario scenario, DeviceToNode[] readings, DateTime now)
     {
         var config = _state.Config;
         IEnumerable<Floor> ActiveFloors() => _state.Floors.Values.Where(f => f.Config == config);
@@ -43,8 +45,6 @@ public class MultiFloorMultilateralizer : ILocate
             _weighting = WeightingFactory.Create(config?.Locators?.MultiFloor?.Weighting);
             _track?.Reload(ActiveFloors(), config?.Filtering ?? new ConfigFiltering());
         }
-        var readings = scenario.TakeReadings(_device);
-        var now = DateTime.UtcNow;
         var nodes = readings.Where(r => r.LastHit <= now && r.Node.HasLocation &&
             r.Distance is >= 0 and < double.PositiveInfinity && double.IsFinite(r.Node.Location.DistanceTo(default)))
             .OrderBy(r => r.Distance).ThenBy(r => r.Node.Id, StringComparer.Ordinal).ToArray();
@@ -89,8 +89,12 @@ public class MultiFloorMultilateralizer : ILocate
         var point = _track.Position;
         bool moved = !scenario.HasPosition || scenario.Location.DistanceTo(point) >= 0.1;
         scenario.SetFilteredPosition(point);
-        scenario.Floor = _track.Floor;
-        scenario.Room = SpatialUtils.FindRoomContaining(point, scenario.Floor);
+        scenario.Room = SpatialUtils.FindRoomContaining(point, _track.Floor)
+            ?? ActiveFloors().Where(f => f != _track.Floor && f.Contained(point.Z))
+                .OrderBy(f => f.Id, StringComparer.Ordinal)
+                .Select(f => SpatialUtils.FindRoomContaining(point, f))
+                .FirstOrDefault(room => room != null);
+        scenario.Floor = scenario.Room?.Floor ?? _track.Floor;
         var trace = initializing
             ? LocatorTrace.Finished(scenario.Floor, nodes, weights, point, 1)
             : _track.Applied.Length > 0

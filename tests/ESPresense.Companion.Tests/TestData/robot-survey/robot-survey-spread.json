@@ -1635,6 +1635,8 @@
   ]
  },
  "expect": {
+  "maxWrongFloorSamples": 33,
+  "maxRoomChanges": 32,
   "throughStructureNodes": [
    "n01",
    "n07",

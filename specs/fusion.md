@@ -13,6 +13,14 @@ of good geometry. Before initialization, explicitly enabled nearest node can
 provide a coarse placement within its configured distance limit. Otherwise a
 sparse cold start has no placement. Never seed the filter at the default origin.
 
+Check the initial fit before trusting its altitude. When the mean squared
+range residual normalized by the range noise floor exceeds one, use the
+receiver heights weighted by inverse squared range to choose the closest
+typical tag height. Bound the denominator by measurement noise. Long ranges
+through walls can otherwise put the unconstrained seed well above the house.
+This prior selects a floor only. Keep the solved XY and let later evidence
+change the selection.
+
 Once initialized, track with every fresh range, even when only three, two or one
 receiver remains. Each measurement constrains distance along the line to that
 receiver. It says little about transverse motion. Reusing the receiver position
@@ -72,14 +80,25 @@ estimates against opposite sides of the same ceiling, leaving them unable to
 distinguish a real ascent. Treat this as a weak prior.
 
 Score competing floors on how well they predict new ranges before incorporating
-them. Cap individual evidence and forget old odds to allow a real change.
+them. A wall can bias several consecutive reports from one receiver. Give
+that receiver's next floor log likelihood weight `1 − exp(−interval / 3 s)`
+and a new receiver full weight. The integrated evidence of a rapid burst
+then depends on its duration, so a chatty receiver cannot overwhelm slower
+peers. Retain evidence over twelve seconds to cover two ordinary five-second
+report cycles and allow independent receivers time to support a real switch.
+Cap individual evidence and forget old odds to allow a real change.
 Require a two-unit log likelihood lead for two seconds and favorable
 observations from three distinct receivers within six seconds. A single bad
 scan or a frequently reporting receiver must not move a device upstairs.
 A real ascent with consistent new measurements must eventually
 win. Averaging the two heights could put the device in the ceiling.
 
-Resolve the room from the selected floor and its filtered position. Publish that
+Prefer the room enclosing the filtered position on the selected floor. If
+there is none, check the other active floors whose height interval contains
+that same Z, in floor ID order. A split level can have two floor plans at the
+same height. An arbitrary tie between their filters must not erase a room.
+Report the enclosing room and its own floor together. This spatial lookup
+does not switch the filter or borrow a room from a different height. Publish that
 same point without a second smoothing pass. Report uncertainty as a relative
 confidence score, never as a calibrated probability. Draw the horizontal
 uncertainty ellipse from the selected filter covariance, including sparse passes.
@@ -89,7 +108,20 @@ A larger receiver count alone does not establish accuracy.
 
 For elapsed seconds `dt` and expected speed `v` (at least 0.1 m/s), add
 `dt × (v² + process_noise)` to each horizontal variance and 12% of that to
-vertical variance. When two consecutive ranges from the same receiver are
+vertical variance. With at least three recent receiver comparisons, use
+their range changes to estimate motion. Divide each absolute change by
+the range standard deviation including reported variance. Use the second
+largest change to scale the speed-squared term from zero at one standard
+deviation to full at two. This allows one noisy link while requiring
+corroboration to accelerate. When two receivers report early (within
+four seconds), allow at least one tenth of the speed-squared term. The
+normal five-second cycle can have jitter, but several early reports can
+signal slow movement even when each change is below the noise floor.
+Keep the full allowance with sparse coverage,
+where a quiet range can conceal sideways travel. Compare reports within six
+seconds and expire each comparison after six seconds.
+
+When two consecutive ranges from the same receiver are
 within one metre and agree within one measurement standard deviation, use
 only process noise for that update's drift. Require both a reporting interval
 and a latest sample age of at most six seconds. The metre bounds the ambiguity
@@ -99,6 +131,11 @@ evidence. Never reduce the uncertainty projected through silence.
 
 A new, uncorroborated short range from another receiver cannot displace
 this evidence. Choose the shortest range among the corroborated pairs.
+Keep its drift rule and variance bound on passes with only fresh reports from
+peers, without applying the old measurement or its floor score again. Drop
+the constraint when a new report breaks the pair or its latest observation
+is over six seconds old. Passes without fresh measurements still project
+uncertainty through silence.
 
 A linearized range update only reduces uncertainty along the receiver direction.
 Near a receiver the curvature of the range sphere matters. A 30 cm range
@@ -112,7 +149,7 @@ At range `d`, use `max(0.1, measurement_noise) + (0.18d)²
 + (v × age)² + min(distance_variance, d² + 0.1)` before rank weighting.
 These defaults express uncertainty in square metres. Beyond three predicted
 standard deviations, inflate the innovation variance and cap the residual's
-contribution to the floor score. Decay score differences with a six-second time
+contribution to the floor score. Decay score differences with a twelve-second time
 constant and cap the deficit at eight so a long stay cannot lock the floor.
 
 ## Scale, configuration and diagnostics
@@ -160,6 +197,11 @@ Publish a changed best scenario even without movement in the same room.
 - [Range tests](../tests/ESPresense.Companion.Tests/Locators/RangeTrackerTests.cs)
   measure stationary drift, motion, uncertainty, repeated samples, outliers,
   transient wrong-floor evidence and sustained floor changes with known truth.
+- Replay each spread survey stop from a cold start for 120 seconds at
+  five-second intervals, sampling its reported means and standard deviations.
+  Count wrong-floor samples and room transitions. Pair that test with simulated
+  ascents and descents under persistent receiver errors. A tracker that never
+  switches can look stable at rest while failing every real crossing.
 - Compare identical captured receiver readings with the previous multilateration
   baseline. For a moving beacon record independent room observations, receiver
   coverage, wrong-floor samples and room agreement. Separate normal coverage

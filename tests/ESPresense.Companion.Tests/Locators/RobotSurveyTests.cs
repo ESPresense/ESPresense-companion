@@ -706,6 +706,54 @@ public class RobotSurveyTests
         Assert.Pass("diagnostic - see output");
     }
 
+    [Test]
+    public void MultiFloor_StationarySurveyStopsLimitWrongFloorTimeAndRoomChanges()
+    {
+        var survey = Load(Spread);
+        if (survey.Expect?.MaxWrongFloorSamples == null || survey.Expect.MaxRoomChanges == null)
+            Assert.Ignore("This survey has no stationary floor and room baselines");
+        var config = new Config
+        {
+            Floors = survey.FloorBounds.Select(f => new ConfigFloor
+            {
+                Id = f.Key, Bounds = f.Value,
+                Rooms = survey.Rooms.Where(r => r.Floor == f.Key)
+                    .Select(r => new ConfigRoom { Id = r.Id, Points = r.Points.ToArray() }).ToArray()
+            }).ToArray(),
+            Nodes = survey.Nodes.Select(n => new ConfigNode { Id = n.Id, Point = [n.X, n.Y, n.Z] }).ToArray()
+        };
+        _state.Apply(config);
+        var random = new Random(174);
+        int wrong = 0, changes = 0, samples = 0;
+        foreach (var stop in survey.Points)
+        {
+            var device = new Device("survey", null, TimeSpan.FromSeconds(30));
+            var locator = new MultiFloorMultilateralizer(device, _state);
+            var scenario = new Scenario(config, locator, "MultiFloor");
+            for (int t = 0; t < 120; t += 5)
+            {
+                var now = DateTime.UnixEpoch.AddSeconds(t);
+                var readings = stop.M.Select(pair =>
+                {
+                    var r = pair.Value;
+                    var noise = Math.Sqrt(-2 * Math.Log(1 - random.NextDouble())) * Math.Cos(2 * Math.PI * random.NextDouble());
+                    return new DeviceToNode(device, _state.Nodes[pair.Key])
+                    {
+                        Distance = Math.Max(0.1, r.Dist + r.Sd * noise), DistVar = r.Sd * r.Sd, LastHit = now
+                    };
+                }).ToArray();
+                var before = scenario.Room;
+                locator.Locate(scenario, readings, now);
+                if (scenario.Floor?.Id != "first") wrong++;
+                if (t > 0 && scenario.Room != before) changes++;
+                samples++;
+            }
+        }
+        TestContext.WriteLine($"Wrong floor: {wrong}/{samples}, room changes: {changes}");
+        Assert.That(wrong, Is.LessThanOrEqualTo(survey.Expect!.MaxWrongFloorSamples));
+        Assert.That(changes, Is.LessThanOrEqualTo(survey.Expect.MaxRoomChanges));
+    }
+
     private sealed class Survey
     {
         public List<SurveyNode> Nodes { get; set; } = new();
@@ -718,6 +766,8 @@ public class RobotSurveyTests
     /// <summary>What is known about the surveyed home, kept with its data rather than in code.</summary>
     private sealed class SurveyExpect
     {
+        public int? MaxWrongFloorSamples { get; set; }
+        public int? MaxRoomChanges { get; set; }
         public List<string>? ThroughStructureNodes { get; set; }
         public Dictionary<string, double>? MedianErrorM { get; set; }
     }

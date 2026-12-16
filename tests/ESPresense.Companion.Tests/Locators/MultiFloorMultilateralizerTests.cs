@@ -272,6 +272,18 @@ public class MultiFloorMultilateralizerTests
         Assert.That(used.Fitted, Is.EqualTo(scenario.Location.DistanceTo(at[2])).Within(1e-8));
     }
 
+    [TestCase(false, "b", "Study")]
+    [TestCase(true, "a", "Office")]
+    public void OverlappingFloorsPreferSelectedRoomThenOtherContainingRoom(bool both, string floor, string room)
+    {
+        var a = CreateTestFloor("a", [0, 0, 0], [5, 5, 3], both ? [CreateRoom("Office", Square)] : []);
+        var b = CreateTestFloor("b", [0, 0, 0], [5, 5, 3], CreateRoom("Study", Square));
+        var (_, scenario) = LocateAt(new Point3D(2, 2, 1), a, b);
+        Assert.That(scenario.Room?.Name, Is.EqualTo(room));
+        Assert.That(scenario.Floor?.Id, Is.EqualTo(floor));
+        Assert.That(scenario.Trace!.Floor, Is.SameAs(scenario.Floor));
+    }
+
     [Test]
     public void Locate_AssignsFloorOfContainingRoom()
     {
