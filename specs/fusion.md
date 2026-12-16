@@ -39,19 +39,26 @@ without another message. Idle processing must include zero-confidence devices.
 
 ## Collecting receiver reports
 
-Update last seen at ingress. For a live, unanchored MultiFloor device, collect
-reports for one second from the first arrival. Reports normally arrive about
-five seconds apart per receiver, with earlier updates during movement. Publishing
-a separate correction after every packet exposes intermediate positions to room
-automations. Waiting a full cycle on every pass delays doorway crossings.
+Update last seen at ingress. Hold the last position while gathering new
+distances for an unanchored MultiFloor tag. Receivers report about every five
+seconds and can report sooner during movement. A one-second slice can split
+one set of staggered reports into several misleading corrections.
 
-If a receiver within one metre reported within the last six seconds, allow up
-to five seconds from the first arrival for it to report again. A sub-metre
-range confines the tag to a small region that noisy distant receivers cannot
-resolve. Give peers up to one second after that close receiver reports, even
-if it now reports a longer distance. Never extend the original deadline.
-Limit the wait to half the device timeout. Use a monotonic timer so a silent
-receiver cannot strand a lone report or delay another device.
+Expect the distinct positioned receivers that reported usable distances in
+the previous round. Release when all have reported again or five seconds
+after the previous release, whichever comes first. A first round collects
+for up to five seconds to learn coverage. After a device timeout start over.
+Cap each collection window at half the presence timeout so a short timeout
+cannot strand a reading. Use monotonic time. A silent tag creates no work
+beyond the usual presence checks.
+
+For example, after A, B and C report, A at one second and B at three seconds
+leave the previous position visible. C at four seconds releases the group.
+If C stays silent, release A and B at five seconds. A repeat from A updates
+its distance without extending the deadline. Include new receiver D even
+though the scheduler did not wait for it. Use that round's reporters to
+set the next expectation. Distance to the closest node has no special
+scheduling role.
 
 Freeze the readings when the tracker releases a MultiFloor round. Share
 that snapshot across scenarios. A queued pass cannot consume the first
@@ -71,6 +78,27 @@ the timestamp has been consumed. Publishing and writing history may proceed
 while the next configuration loads.
 
 ## Measurement and floor evidence
+
+A missing receiver fades after a five-second reporting cycle. Its last
+range remains part of the estimate. Do not inject it again as a fresh
+measurement or move the point merely because the clock advanced. After
+five seconds, exponentially relax the uncertainty reduction along its
+range direction with a two-second time constant. About 8% remains after
+ten seconds. Represent the most recent correction per receiver by a vector
+equal to the Kalman gain times the measurement standard deviation.
+Its outer product represents the part of the posterior covariance associated
+with that range's noise. Use this bounded contribution as the scale for
+forgetting so one late report cannot undo an entire high-uncertainty prediction.
+At initialization divide one unit of variance among the seed directions.
+Transport each vector through subsequent prediction and correction steps.
+Newer observations attenuate that reduction where they constrain the same
+direction. Project the fade through silence and apply
+only the elapsed increment when a new reading arrives. Replace the receiver's
+stored contribution on a new report. Keep distance order stable and multiply the
+rank weight by the remaining fraction. Reordering the whole group when
+one receiver gets old would change every other receiver's precision.
+Apply the same decay to the influence of each range on the initial choice
+of floor. The presence timeout remains independent.
 
 Maintain an extended Kalman position estimate and covariance for each bounded
 floor. Use a single unrestricted estimate without floor bounds. Model motion as
@@ -129,8 +157,12 @@ four seconds), allow at least one tenth of the speed-squared term. The
 normal five-second cycle can have jitter, but several early reports can
 signal slow movement even when each change is below the noise floor.
 Keep the full allowance with sparse coverage,
-where a quiet range can conceal sideways travel. Compare reports within six
-seconds and expire each comparison after six seconds.
+where a quiet range can conceal sideways travel. Prefer comparisons from
+the last six seconds. If there are fewer than three, use the last eleven
+seconds instead. Allow up to eleven seconds between the two reports of a
+comparison. This covers one skipped five-second cycle plus jitter. A single
+missed report should not force a still tag to full motion noise. This
+lookback estimates motion only, without reapplying any range.
 
 When two consecutive ranges from the same receiver are
 within one metre and agree within one measurement standard deviation, use
@@ -143,9 +175,10 @@ evidence. Never reduce the uncertainty projected through silence.
 A new, uncorroborated short range from another receiver cannot displace
 this evidence. Choose the shortest range among the corroborated pairs.
 Keep its drift rule and variance bound on passes with only fresh reports from
-peers, without applying the old measurement or its floor score again. Drop
-the constraint when a new report breaks the pair or its latest observation
-is over six seconds old. Passes without fresh measurements still project
+peers, without applying the old measurement or its floor score again.
+Ease this extra constraint linearly from full strength at five seconds
+to zero at six seconds. A new report that breaks the pair removes the
+constraint immediately. Passes without fresh measurements still project
 uncertainty through silence.
 
 A linearized range update only reduces uncertainty along the receiver direction.
@@ -156,7 +189,10 @@ radius (range squared plus measurement variance). This limits how much a
 distant report can pull sideways without assigning the receiver's position
 to the tag or counting the range twice.
 
-At range `d`, use `max(0.1, measurement_noise) + (0.18d)²
+Apply measurements in timestamp order. A distance received at the start of a
+round can describe a different position by the time the group is complete.
+Use its age in seconds at release to account for possible travel, including
+any extra delay before the solve. At range `d`, use `max(0.1, measurement_noise) + (0.18d)²
 + (v × age)² + min(distance_variance, d² + 0.1)` before rank weighting.
 These defaults express uncertainty in square metres. Beyond three predicted
 standard deviations, inflate the innovation variance and cap the residual's

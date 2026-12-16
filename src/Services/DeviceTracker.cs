@@ -222,10 +222,10 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
                 tele.UpdateDevicesCount(state.Devices.Count);
                 lock (device.RoundGate)
                 {
-                    var moved = device.Nodes.GetOrAdd(arg.NodeId, f => new DeviceToNode(device, rx)).ReadMessage(arg.Payload);
-                    if (moved) tele.IncrementMoved();
+                    var reading = device.Nodes.GetOrAdd(arg.NodeId, f => new DeviceToNode(device, rx));
+                    if (reading.ReadMessage(arg.Payload)) tele.IncrementMoved();
                     if ((device.Track || device.Check) && !device.IsAnchored && device.Scenarios.Any(s => s.IsMultiFloor))
-                        _rounds.Receive(device, rx, Environment.TickCount64, DateTime.UtcNow);
+                        _rounds.Receive(reading, Environment.TickCount64);
                 }
                 _toProcess.Mark(device.Id);
             }

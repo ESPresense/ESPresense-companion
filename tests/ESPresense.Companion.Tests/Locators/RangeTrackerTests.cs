@@ -50,11 +50,17 @@ public class RangeTrackerTests
         var confidence = track.Confidence;
         var scan = Scan(_down, 0);
         track.Update(scan, _start.AddSeconds(5));
+        Assert.That(track.HorizontalCovariance.Xy, Is.EqualTo(initial.Xy));
         Assert.That(track.Update(scan, _start.AddSeconds(10)), Is.False);
         var projected = track.HorizontalCovariance;
         Assert.That(projected.Xx, Is.GreaterThan(initial.Xx));
         Assert.That(projected.Yy, Is.GreaterThan(initial.Yy));
-        Assert.That(projected.Xy, Is.EqualTo(initial.Xy));
+        var xy = scan.Sum(r =>
+        {
+            var delta = _down - r.Node.Location;
+            return delta.X * delta.Y / (delta.Length * delta.Length);
+        }) / scan.Length;
+        Assert.That(projected.Xy, Is.EqualTo(initial.Xy + xy * (1 - Math.Exp(-2.5))).Within(1e-10));
         Assert.That(track.Confidence, Is.LessThan(confidence));
         Assert.That(track.LastHit, Is.EqualTo(_start));
         Assert.That(track.Applied, Is.Empty);
@@ -63,6 +69,29 @@ public class RangeTrackerTests
         reference.Update(fresh, _start.AddSeconds(11));
         Assert.That(track.Position, Is.EqualTo(reference.Position));
         Assert.That(track.HorizontalCovariance, Is.EqualTo(reference.HorizontalCovariance));
+    }
+
+    [Test]
+    public void MissingRangeFadesOnlyAlongItsDirectionAfterFiveSeconds()
+    {
+        var p = new Point3D(3, 0, 0.5);
+        var track = new RangeTracker(p, [], Scan(p, 0, 1), _config.Filtering);
+        var scan = Scan(p, 1, 1);
+        track.Update(scan, _start.AddSeconds(1));
+        var initial = track.HorizontalCovariance;
+        double drift = Math.Pow(_config.Filtering.MaxVelocity, 2) + _config.Filtering.ProcessNoise;
+        double noise = _config.Filtering.MeasurementNoise + Math.Pow(0.18 * 3, 2);
+        double gain = (1 + drift) / (1 + drift + noise);
+        foreach (int age in new[] { 4, 5, 6, 7, 10 })
+        {
+            Assert.That(track.Update(scan, _start.AddSeconds(1 + age)), Is.False);
+            var lost = 1 - Math.Exp(-Math.Max(0, age - 5) / 2.0);
+            var covariance = track.HorizontalCovariance;
+            Assert.That(covariance.Xx, Is.EqualTo(initial.Xx + age * drift + lost * gain * gain * noise).Within(1e-9));
+            Assert.That(covariance.Yy, Is.EqualTo(initial.Yy + age * drift).Within(1e-9));
+            Assert.That(track.Position, Is.EqualTo(p));
+            Assert.That(track.Applied, Is.Empty);
+        }
     }
 
     [Test]
@@ -152,6 +181,23 @@ public class RangeTrackerTests
         Assert.That(Sideways(new Point3D(3, 0, 0.5), 5, 0), Is.GreaterThan(1));
         Assert.That(Sideways(near, 7, 0), Is.GreaterThan(1));
         Assert.That(Sideways(near, 5, 7), Is.GreaterThan(1));
+    }
+
+    [Test]
+    public void ClosePairReleasesGraduallyWhenOnlyAPeerReports()
+    {
+        double Sideways(double age)
+        {
+            var near = new Point3D(0.3, 0, 0.5);
+            var track = new RangeTracker(near, _floors, Scan(near, 0, 1), _config.Filtering);
+            track.Update(Scan(near, 5, 1), _start.AddSeconds(5));
+            var peer = Scan(near, 10)[1];
+            var now = _start.AddSeconds(5 + age);
+            peer.LastHit = now;
+            track.Update([peer], now);
+            return track.HorizontalCovariance.Yy;
+        }
+        Assert.That(Sideways(5.5), Is.GreaterThan(Sideways(5)).And.LessThan(Sideways(6)));
     }
 
     [Test]

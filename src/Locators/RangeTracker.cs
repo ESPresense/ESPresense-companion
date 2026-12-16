@@ -24,12 +24,16 @@ internal sealed class RangeTracker
     private double Drift(double seconds) => seconds * (Speed * Speed + Math.Max(0, _settings.ProcessNoise));
     private double Age => Math.Max(0, (_reportTime - _time).TotalSeconds);
 
+    private static double Overdue(double age) => Math.Max(0, age - 5);
+    internal static double Remaining(double age) => Math.Exp(-Overdue(age) / 2);
+
+    private Matrix<double> _reported = null!;
     public Point3D Position => _selected.Position;
     public Floor? Floor => _selected.Floor;
     public (double Xx, double Xy, double Yy) HorizontalCovariance =>
-        (_selected.Covariance[0, 0] + Drift(Age), _selected.Covariance[0, 1], _selected.Covariance[1, 1] + Drift(Age));
+        (_reported[0, 0], _reported[0, 1], _reported[1, 1]);
 
-    public double Variance => HorizontalCovariance.Xx + HorizontalCovariance.Yy + _selected.VerticalVariance(Age, Drift(Age));
+    public double Variance => _reported.Trace();
     public int Confidence => Math.Clamp((int)Math.Round(100 / (1 + Math.Sqrt(Variance))), 2, 99);
     public DateTime LastHit => _time;
 
@@ -39,23 +43,36 @@ internal sealed class RangeTracker
     {
         _settings = settings;
         _selected = Reconcile(floors, seed);
-        if (_models.Length > 1 && initial.Average(r =>
-                Math.Pow(r.Distance - r.Node.Location.DistanceTo(seed), 2) / RangeNoise(r.Distance)) > 1)
+        _time = initial.Max(r => r.LastHit!.Value);
+        _reportTime = now ?? _time;
+        double Freshness(DeviceToNode r) => Remaining((_reportTime - r.LastHit!.Value).TotalSeconds);
+        if (_models.Length > 1 && initial.Sum(r => Freshness(r) *
+                Math.Pow(r.Distance - r.Node.Location.DistanceTo(seed), 2) / RangeNoise(r.Distance)) > initial.Sum(Freshness))
         {
-            double Weight(DeviceToNode r) => 1 / Math.Max(NoiseFloor, r.Distance * r.Distance);
+            double Weight(DeviceToNode r) => Freshness(r) / Math.Max(NoiseFloor, r.Distance * r.Distance);
             var height = initial.Sum(r => Weight(r) * r.Node.Location.Z) / initial.Sum(Weight);
             _selected = _models.MinBy(m => Math.Abs(m.TypicalHeight - height))!;
         }
         foreach (var range in initial)
             _consumed[range.Node.Id] = (range.LastHit!.Value, range.Distance);
-        _time = _consumed.Values.Max(r => r.Time);
-        _reportTime = now ?? _time;
+        foreach (var model in _models) model.SeedRanges(initial);
+        Project();
+    }
+
+    private void Project()
+    {
+        _reported = _selected.Covariance.Clone();
+        _selected.Relax(_reported, _time, _reportTime);
+        _reported[0, 0] += Drift(Age);
+        _reported[1, 1] += Drift(Age);
+        _reported[2, 2] = _selected.VerticalVariance(_reported[2, 2], Age, Drift(Age));
     }
 
     public void Reload(IEnumerable<Floor> floors, ConfigFiltering settings)
     {
         _settings = settings;
         _selected = Reconcile(floors, Position);
+        Project();
     }
 
     private Estimate Reconcile(IEnumerable<Floor> floors, Point3D seed)
@@ -107,38 +124,48 @@ internal sealed class RangeTracker
             .Select(x => (x.reading, x.index, noise: Noise(x.reading, x.index))).ToArray();
         Applied = fresh.Select(x => new LocatorTraceNode(x.reading, x.reading.Node.Location,
             x.reading.Distance, weights?[x.index])).ToArray();
-        if (fresh.Length == 0) return false;
+        if (fresh.Length == 0)
+        {
+            Project();
+            return false;
+        }
 
         foreach (var (r, _, noise) in fresh)
         {
-            if (!_consumed.TryGetValue(r.Node.Id, out var before) || r.LastHit - before.Time > TimeSpan.FromSeconds(6)) continue;
+            if (!_consumed.TryGetValue(r.Node.Id, out var before) || r.LastHit - before.Time > TimeSpan.FromSeconds(11)) continue;
             double variance = RangeNoise(r.Distance) + (r.DistVar is > 0 and < double.PositiveInfinity ? r.DistVar.Value : 0);
             var time = r.LastHit!.Value;
             var delta = Math.Abs(r.Distance - before.Distance);
-            bool close = r.Distance <= 1 && before.Distance <= 1 && delta <= Math.Sqrt(NoiseFloor);
+            bool close = (time - before.Time).TotalSeconds <= 6 && r.Distance <= 1 && before.Distance <= 1 && delta <= Math.Sqrt(NoiseFloor);
             _changes[r.Node.Id] = new Comparison(time, delta / Math.Sqrt(variance), (time - before.Time).TotalSeconds < 4,
                 r.Distance, close ? r.Distance * r.Distance + noise : null);
         }
 
         var recent = _changes.Values.Where(c => (now - c.Time).TotalSeconds <= 6).ToArray();
         var constraint = recent.Where(c => c.Limit.HasValue).MinBy(c => c.Distance);
-        var motion = constraint != null ? 0 : Motion(recent);
+        double strength = constraint == null ? 0 : Math.Clamp(6 - (now - constraint.Time).TotalSeconds, 0, 1);
+        var comparisons = recent.Length >= 3 ? recent
+            : _changes.Values.Where(c => (now - c.Time).TotalSeconds <= 11).ToArray();
+        var motion = (1 - strength) * Motion(comparisons);
         foreach (var (r, _, noise) in fresh)
         {
             var time = r.LastHit!.Value;
             var evidenceWeight = _consumed.TryGetValue(r.Node.Id, out var previous)
                 ? 1 - Math.Exp(-(time - previous.Time).TotalSeconds / 3) : 1;
             _consumed[r.Node.Id] = (time, r.Distance);
+            var start = _time;
             double dt = Math.Max(0, (time - _time).TotalSeconds);
             if (time > _time) _time = time;
             var drift = dt * (Math.Max(0, _settings.ProcessNoise) + motion * Speed * Speed);
             foreach (var model in _models)
             {
-                model.Observe(r.Node.Location, r.Distance, drift, noise, dt, evidenceWeight);
-                if (constraint?.Limit is double limit && time >= constraint.Time) model.LimitVariance(limit);
+                model.Relax(model.Covariance, start, _time);
+                model.Observe(r, drift, noise, dt, evidenceWeight);
+                if (constraint?.Limit is double limit && time >= constraint.Time) model.LimitVariance(limit, strength);
             }
             if (_models.Length > 1) CompareFloors(r.Node.Id);
         }
+        Project();
         return true;
     }
 
@@ -197,14 +224,42 @@ internal sealed class RangeTracker
             return new Point3D(p.X, p.Y, Math.Clamp(p.Z, lower + margin, upper - margin));
         }
 
-        public double VerticalVariance(double dt, double drift)
+        private sealed record Contribution(DateTime Time, Vector<double> Axis);
+        private readonly Dictionary<string, Contribution> _ranges = new(StringComparer.OrdinalIgnoreCase);
+
+        public void SeedRanges(DeviceToNode[] initial)
         {
-            if (_lower == null) return Covariance[2, 2] + drift * 0.12;
-            if (_lower == _upper) return 0;
-            return Covariance[2, 2] * Math.Exp(-2 * dt / 10) + drift * 0.12;
+            foreach (var r in initial)
+            {
+                var delta = Position - r.Node.Location;
+                var axis = Vector<double>.Build.DenseOfArray([delta.X, delta.Y, delta.Z])
+                    / (Math.Max(delta.Length, 1e-6) * Math.Sqrt(initial.Length));
+                if (_lower.HasValue && _lower == _upper) axis[2] = 0;
+                _ranges[r.Node.Id] = new(r.LastHit!.Value, axis);
+            }
         }
 
-        public void LimitVariance(double bound)
+        public void Relax(Matrix<double> target, DateTime from, DateTime to)
+        {
+            if (to <= from) return;
+            foreach (var (time, axis) in _ranges.Values)
+            {
+                var lost = Remaining((from - time).TotalSeconds) - Remaining((to - time).TotalSeconds);
+                if (lost <= 0) continue;
+                for (int i = 0; i < 3; i++)
+                    for (int j = 0; j < 3; j++)
+                        target[i, j] += lost * axis[i] * axis[j];
+            }
+        }
+
+        public double VerticalVariance(double variance, double dt, double drift)
+        {
+            if (_lower == null) return variance + drift * 0.12;
+            if (_lower == _upper) return 0;
+            return variance * Math.Exp(-2 * dt / 10) + drift * 0.12;
+        }
+
+        public void LimitVariance(double bound, double strength)
         {
             if (Covariance.Trace() <= bound) return;
             var eigen = Covariance.Evd(Symmetricity.Symmetric);
@@ -213,19 +268,20 @@ internal sealed class RangeTracker
                 var excess = eigen.EigenValues[i].Real - bound;
                 if (excess <= 0) continue;
                 var axis = eigen.EigenVectors.Column(i);
-                Covariance -= excess * axis.OuterProduct(axis);
+                Covariance -= strength * excess * axis.OuterProduct(axis);
             }
         }
 
-        public void Observe(Point3D node, double range, double drift, double noise, double dt, double evidenceWeight)
+        public void Observe(DeviceToNode reading, double drift, double noise, double dt, double evidenceWeight)
         {
-            Covariance[2, 2] = VerticalVariance(dt, drift);
+            Covariance[2, 2] = VerticalVariance(Covariance[2, 2], dt, drift);
             Covariance[0, 0] += drift;
             Covariance[1, 1] += drift;
             if (_lower.HasValue)
             {
                 double height = TypicalHeight;
                 double decay = Math.Exp(-dt / 10);
+                foreach (var entry in _ranges.Values) entry.Axis[2] *= decay;
                 Position = new Point3D(Position.X, Position.Y, height + decay * (Position.Z - height));
                 for (int i = 0; i < 2; i++)
                 {
@@ -233,9 +289,9 @@ internal sealed class RangeTracker
                     Covariance[2, i] *= decay;
                 }
             }
-            var delta = Position - node;
+            var delta = Position - reading.Node.Location;
             double distance = delta.Length;
-            double residual = range - distance;
+            double residual = reading.Distance - distance;
             var h = Vector<double>.Build.DenseOfArray(new[] { delta.X, delta.Y, delta.Z }) / Math.Max(distance, 1e-6);
             var projected = Covariance * h;
             double innovation = noise + h.DotProduct(projected);
@@ -248,6 +304,12 @@ internal sealed class RangeTracker
             var step = projected * (residual / denominator);
             Position = Constrain(Position + new Vector3D(step[0], step[1], step[2]));
             Covariance -= projected.OuterProduct(projected) / denominator;
+            foreach (var entry in _ranges.Values)
+            {
+                var adjustment = h.DotProduct(entry.Axis) / denominator;
+                for (int i = 0; i < 3; i++) entry.Axis[i] -= projected[i] * adjustment;
+            }
+            _ranges[reading.Node.Id] = new(reading.LastHit!.Value, projected * (Math.Sqrt(noise) / denominator));
         }
     }
 }

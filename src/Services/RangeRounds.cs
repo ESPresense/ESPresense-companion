@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using ESPresense.Models;
 
 namespace ESPresense.Services;
@@ -5,24 +6,31 @@ namespace ESPresense.Services;
 /// <summary>Per-device monotonic deadlines for live MultiFloor updates. See specs/fusion.md.</summary>
 internal sealed class RangeRounds
 {
-    private sealed record Round(long Deadline, Node? WaitingFor);
+    private sealed record Coverage(long Released, HashSet<string> Receivers);
+    private sealed record Round(long Deadline, HashSet<string>? Expected)
+    {
+        public HashSet<string> Heard { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public bool Ready(long now) => now >= Deadline || Expected is { Count: > 0 } && Heard.IsSupersetOf(Expected);
+    }
+
+    private readonly ConditionalWeakTable<Device, Coverage> _previous = new();
     private readonly Dictionary<Device, Round> _pending = new();
 
-    public void Receive(Device device, Node sender, long now, DateTime received)
+    public void Receive(DeviceToNode reading, long now)
     {
+        var device = reading.Device;
         lock (_pending)
         {
             if (!_pending.TryGetValue(device, out var round))
             {
-                var nearest = device.Nodes.Values.Select(n => n.Snapshot())
-                    .Where(r => r.Distance is >= 0 and <= 1 && r.LastHit <= received
-                        && received - r.LastHit <= TimeSpan.FromSeconds(6) && received - r.LastHit < device.Timeout)
-                    .MinBy(r => r.Distance);
-                round = new Round(now + Math.Min(5000, (long)device.Timeout.TotalMilliseconds / 2), nearest?.Node);
+                _previous.TryGetValue(device, out var prior);
+                if (prior != null && now - prior.Released >= device.Timeout.TotalMilliseconds) prior = null;
+                long deadline = Math.Min((prior?.Released ?? now) + 5000, now + (long)device.Timeout.TotalMilliseconds / 2);
+                round = new Round(deadline, prior?.Receivers);
+                _pending[device] = round;
             }
-            if (round.WaitingFor == null || round.WaitingFor == sender)
-                round = new Round(Math.Min(round.Deadline, now + 1000), null);
-            _pending[device] = round;
+            if (reading.Node.HasLocation && reading.Distance is >= 0 and < double.PositiveInfinity)
+                round.Heard.Add(reading.Node.Id);
         }
     }
 
@@ -31,8 +39,11 @@ internal sealed class RangeRounds
         lock (_pending)
         {
             if (!_pending.TryGetValue(device, out var round)) return false;
-            if (device.Track && !device.IsAnchored && now < round.Deadline) return true;
+            if (device.Track && !device.IsAnchored && !round.Ready(now)) return true;
             _pending.Remove(device);
+            _previous.Remove(device);
+            if (device.Track && !device.IsAnchored)
+                _previous.Add(device, new Coverage(now, round.Heard));
             return false;
         }
     }
@@ -43,7 +54,7 @@ internal sealed class RangeRounds
         {
             foreach (var (device, round) in _pending)
             {
-                if (round.Deadline > now) continue;
+                if (!round.Ready(now)) continue;
                 if (state.Devices.TryGetValue(device.Id, out var current) && current == device)
                     work.Mark(device.Id);
                 else

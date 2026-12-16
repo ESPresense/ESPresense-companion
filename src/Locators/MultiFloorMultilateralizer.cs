@@ -48,7 +48,8 @@ public class MultiFloorMultilateralizer : ILocate
         var nodes = readings.Where(r => r.LastHit <= now && r.Node.HasLocation &&
             r.Distance is >= 0 and < double.PositiveInfinity && double.IsFinite(r.Node.Location.DistanceTo(default)))
             .OrderBy(r => r.Distance).ThenBy(r => r.Node.Id, StringComparer.Ordinal).ToArray();
-        var weights = nodes.Select((_, i) => _weighting.Get(i, nodes.Length)).ToArray();
+        var weights = nodes.Select((r, i) => _weighting.Get(i, nodes.Length)
+            * RangeTracker.Remaining((now - r.LastHit!.Value).TotalSeconds)).ToArray();
         var last = nodes.Max(r => r.LastHit);
         if (last == null || (_track != null && last - _track.LastHit >= _device.Timeout))
         {
