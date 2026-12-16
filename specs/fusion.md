@@ -75,7 +75,11 @@ Apply map changes between location passes. Reading the configuration, solving
 and constructing the report use one map generation. Mixing new receiver
 coordinates with old floors and noise settings can corrupt the track after
 the timestamp has been consumed. Publishing and writing history may proceed
-while the next configuration loads.
+while the next configuration loads. If a tracking recheck interrupts publication
+after a locator has committed movement, keep the attributes pending for that
+device. On the next eligible pass publish the latest coordinates once, even
+if the device stayed still in the same room. A locator can already have
+advanced its movement threshold before the broker saw the change.
 
 ## Measurement and floor evidence
 
@@ -127,7 +131,9 @@ peers. Retain evidence over twelve seconds to cover two ordinary five-second
 report cycles and allow independent receivers time to support a real switch.
 Cap individual evidence and forget old odds to allow a real change.
 Require a two-unit log likelihood lead for two seconds and favorable
-observations from three distinct receivers within six seconds. A single bad
+observations from three distinct receivers within six seconds. Count from
+each observation's own timestamp. Giving coordinates to two receivers on
+reload cannot turn their ten-second-old distances into two new votes. A single bad
 scan or a frequently reporting receiver must not move a device upstairs.
 A real ascent with consistent new measurements must eventually
 win. Averaging the two heights could put the device in the ceiling.

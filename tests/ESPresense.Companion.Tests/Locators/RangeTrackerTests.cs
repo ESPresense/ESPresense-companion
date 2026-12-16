@@ -253,6 +253,27 @@ public class RangeTrackerTests
     }
 
     [Test]
+    public void ReloadedReceiversNeedRecentReportsToSupportAFloorChange()
+    {
+        var track = Start();
+        DeviceToNode Upstairs(int id, int second)
+        {
+            var node = new Node($"up{id}", NodeSourceType.Config);
+            node.Update(_config, new ConfigNode { Point = [2, 2, 4] }, _floors);
+            return new DeviceToNode(_device, node) { Distance = 0.1, LastHit = _start.AddSeconds(second) };
+        }
+
+        for (int t = 1; t <= 15; t++)
+            track.Update([Upstairs(1, t)], _start.AddSeconds(t));
+        track.Reload(_floors, _config.Filtering);
+        track.Update([Upstairs(2, 5), Upstairs(3, 5), Upstairs(1, 16)], _start.AddSeconds(16));
+        Assert.That(track.Floor, Is.SameAs(_floors[0]));
+
+        track.Update([Upstairs(2, 17), Upstairs(3, 17)], _start.AddSeconds(17));
+        Assert.That(track.Floor, Is.SameAs(_floors[1]));
+    }
+
+    [Test]
     public void OneReceiverCannotSwitchFloorsEvenAfterRepeatedReports()
     {
         var track = Start();

@@ -163,13 +163,13 @@ internal sealed class RangeTracker
                 model.Observe(r, drift, noise, dt, evidenceWeight);
                 if (constraint?.Limit is double limit && time >= constraint.Time) model.LimitVariance(limit, strength);
             }
-            if (_models.Length > 1) CompareFloors(r.Node.Id);
+            if (_models.Length > 1) CompareFloors(r.Node.Id, time);
         }
         Project();
         return true;
     }
 
-    private void CompareFloors(string receiver)
+    private void CompareFloors(string receiver, DateTime observed)
     {
         double peak = _models.Max(m => m.Score);
         foreach (var m in _models) m.Score = Math.Max(-8, m.Score - peak);
@@ -185,7 +185,7 @@ internal sealed class RangeTracker
             _challengeSince = _time;
             _support.Clear();
         }
-        if (best.Evidence > _selected.Evidence) _support[receiver] = _time;
+        if (best.Evidence > _selected.Evidence) _support[receiver] = observed;
         if (_support.Values.Count(t => (_time - t).TotalSeconds <= 6) < 3 || (_time - _challengeSince).TotalSeconds < 2) return;
         _selected = best;
         _challenger = null;

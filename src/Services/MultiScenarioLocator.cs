@@ -33,7 +33,11 @@ public class MultiScenarioLocator(DeviceTracker dl,
             fusion = ScenarioFusion.Update(device, config?.Filtering ?? new ConfigFiltering(), DateTime.UtcNow, work?.Readings);
             report = DeviceReport.From(device, fusion, config?.Gps);
         }
-        if (work != null && !dl.CanLocate(device)) return;
+        if (work != null && !dl.CanLocate(device))
+        {
+            if (fusion.Moved > 0) publisher.DeferAttributes(device);
+            return;
+        }
         var reported = publisher.Reported(device);
         var wasAnchored = reported.BestScenario == DeviceReport.AnchoredScenario;
         var locationChanged = device.IsAnchored

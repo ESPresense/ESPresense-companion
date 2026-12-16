@@ -89,6 +89,38 @@ public class DevicePublishContractTests
     }
 
     [Test]
+    public async Task DeferredMovementPublishesOnceAfterEligibilityRecheck()
+    {
+        var h = new Harness("deferred");
+        var tag = new Device("tag", null, TimeSpan.FromDays(3650)) { Track = true };
+        h.State.Devices[tag.Id] = tag;
+        var work = new DeviceTracker.LocateWork(tag, null);
+        var solver = new Mock<ILocate>();
+        var pass = 0;
+        solver.Setup(s => s.Locate(It.IsAny<Scenario>())).Returns((Scenario scenario) =>
+        {
+            pass++;
+            if (pass == 2) tag.Check = true;
+            return new FixedLocator(new Point3D(pass == 1 ? 1 : 1.15, 2, 1), 87, 4,
+                h.Floor, h.Room, moved: pass <= 2).Locate(scenario);
+        });
+        tag.Scenarios.Add(new Scenario(h.Config, solver.Object, "test"));
+        const string topic = "espresense/companion/tag/attributes";
+        await h.Locator.ProcessDevice(tag, work: work);
+        await h.Locator.ProcessDevice(tag, work: work);
+        Assert.That(h.On(topic), Has.Length.EqualTo(1));
+
+        tag.Check = false;
+        await h.Locator.ProcessDevice(tag, work: work);
+        Assert.That(h.On(topic), Has.Length.EqualTo(2));
+        using var attributes = System.Text.Json.JsonDocument.Parse(h.On(topic)[1]!);
+        Assert.That(attributes.RootElement.GetProperty("x").GetDouble(), Is.EqualTo(tag.CalculatedLocation!.Value.X));
+
+        await h.Locator.ProcessDevice(tag, work: work);
+        Assert.That(h.On(topic), Has.Length.EqualTo(2));
+    }
+
+    [Test]
     public async Task ReloadCannotMutateMapDuringLocation()
     {
         var h = new Harness("reload");
