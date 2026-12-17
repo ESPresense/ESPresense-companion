@@ -121,7 +121,11 @@ internal class OptimizationRunner : BackgroundService
 
     /// <summary>Fresh optimizer instances for the one mode, without the mode warnings (dry runs build these too).</summary>
     private IList<IOptimizer> CreateOptimizers() =>
-        new List<IOptimizer> { new PerNodeAbsorptionRxTx(_state, _loggerFactory.CreateLogger<PerNodeAbsorptionRxTx>()) };
+        new List<IOptimizer>
+        {
+            new PerNodeAbsorptionRxTx(_state, _loggerFactory.CreateLogger<PerNodeAbsorptionRxTx>()),
+            new PerNodeAbsorptionRxTx(_state, _loggerFactory.CreateLogger<PerNodeAbsorptionRxTx>(), keepLevel: true)
+        };
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -320,6 +324,9 @@ internal class OptimizationRunner : BackgroundService
     /// the aggregate. rxOffset and absorption trade off almost perfectly over the narrow band of distances
     /// one receiver sees, so on a home that has not changed, noise alone used to move settings by several
     /// dB every cycle along that ridge.
+    ///
+    /// Fallback: when the anchored fit is refused, the same fit is tried with the home's level kept, so an anchor
+    /// whose rssi@1m is wrong cannot block the repair of a receiver that disagrees with the rest (specs/optimizer.md).
     ///
     /// Best of: proposals are all scored against the same incumbent and only the best is applied, rather
     /// than applied greedily in list order, which let an absorption-only proposal land on top of another

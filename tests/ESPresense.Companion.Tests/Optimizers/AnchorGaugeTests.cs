@@ -358,4 +358,85 @@ public class AnchorGaugeTests
         Assert.That(NodeIds.Average(id => freeFromTrue.Nodes[id].RxOffsetRssi!.Value - freeFromDrifted.Nodes[id].RxOffsetRssi!.Value),
             Is.EqualTo(-Drift).Within(0.5), "sanity: without anchors the prior still places the gauge where the incumbent is");
     }
+
+    /// <summary>The optimizers a live cycle runs.</summary>
+    private IReadOnlyList<IOptimizer> Live()
+    {
+        var mqtt = new Mock<IMqttCoordinator>();
+        var nss = new NodeSettingsStore(mqtt.Object, NullLogger<NodeSettingsStore>.Instance);
+        return new OptimizationRunner(_state, nss, NullLogger<OptimizationRunner>.Instance, _configLoader, Mock.Of<ILeaseService>(), NullLoggerFactory.Instance).CurrentOptimizers;
+    }
+
+    /// <summary>The true calibration with one receiver's rxOffset <paramref name="off"/> dB wrong.</summary>
+    private static Func<string, NodeSettings> OneReceiverOff(string receiver, double off) => id =>
+    {
+        var ns = new NodeSettings(id);
+        if (!Bias.TryGetValue(id, out var bias)) return ns;
+        ns.Calibration.TxRefRssi = (int)NodeTxRef;
+        ns.Calibration.RxOffsetRssi = (int)(bias + (id == receiver ? off : 0));
+        ns.Calibration.Absorption = Absorption;
+        return ns;
+    };
+
+    private OptimizationCycleResult CycleWithAnchorRefError(double refError, Func<string, NodeSettings> settings)
+    {
+        OptimizationSnapshot Wrong()
+        {
+            var os = Synth();
+            foreach (var m in os.Measures.Where(m => m.Tx.IsAnchor)) m.RefRssi += refError;
+            return os;
+        }
+        var training = Wrong();
+        return OptimizationCycle.Evaluate(training, new List<OptimizationSnapshot> { training, Wrong(), Wrong() },
+            new ConfigOptimization { Enabled = true, MinSamples = 5 }, Live(), settings, dryRun: true, DateTime.UtcNow);
+    }
+
+    /// <summary>
+    /// Wrong anchors must not block the repair of one bad receiver. The anchored fit moves the whole home to suit
+    /// them, the device-frame gate refuses that, and the repair used to be thrown out with it, every cycle.
+    /// </summary>
+    [TestCase("n01", 6)]
+    [TestCase("n03", 6)]
+    [TestCase("n06", 6)]
+    public void Cycle_WrongAnchors_StillRepairsOneBadReceiver(string receiver, double off)
+    {
+        var cycle = CycleWithAnchorRefError(-6, OneReceiverOff(receiver, off));
+
+        Assert.That(cycle.Report.Proposals[0].Decision, Is.Not.EqualTo(OptimizerGateDecision.Selected), "sanity: the anchored fit is refused");
+        Assert.That(cycle.SelectedResults, Is.Not.Null, "the receiver should be repaired anyway");
+        foreach (var id in NodeIds)
+            Assert.That(cycle.SelectedResults!.Nodes[id].RxOffsetRssi, Is.EqualTo(Bias[id]).Within(1.5), $"{id} rxOffset: the bad receiver is repaired and the home's level is kept");
+        foreach (var id in AnchorIds)
+            Assert.That(cycle.SelectedResults!.Nodes.ContainsKey(id), Is.False, $"{id} is an anchor; its level is fitted but never proposed");
+    }
+
+    /// <summary>With nothing wrong but the anchors, neither proposal may move a setting.</summary>
+    [Test]
+    public void Cycle_WrongAnchors_NothingElseWrong_AppliesNothing()
+    {
+        var cycle = CycleWithAnchorRefError(-6, OneReceiverOff("n01", 0));
+
+        Assert.That(cycle.Selected, Is.Null);
+    }
+
+    /// <summary>Anchors that are right still place the level: the fallback is not tried once the anchored fit passes.</summary>
+    [Test]
+    public void Cycle_AnchoredFitAccepted_SkipsTheFallback()
+    {
+        var cycle = CycleWithAnchorRefError(0, OneReceiverOff("n01", 6));
+
+        Assert.That(cycle.Report.Proposals.Select(p => p.Decision), Is.EqualTo(new[] { OptimizerGateDecision.Selected }));
+    }
+
+    /// <summary>Without anchors the two fits would be the same, so the fallback proposes nothing and is not reported.</summary>
+    [Test]
+    public void Cycle_NoAnchors_HasNoFallbackProposal()
+    {
+        var training = Synth(anchors: false);
+        var cycle = OptimizationCycle.Evaluate(training, new List<OptimizationSnapshot> { training, Synth(anchors: false) },
+            new ConfigOptimization { Enabled = true, MinSamples = 5 }, Live(), OneReceiverOff("n01", 0), dryRun: true, DateTime.UtcNow);
+
+        Assert.That(cycle.Report.Proposals, Has.Count.EqualTo(1));
+        Assert.That(cycle.Selected, Is.Null);
+    }
 }

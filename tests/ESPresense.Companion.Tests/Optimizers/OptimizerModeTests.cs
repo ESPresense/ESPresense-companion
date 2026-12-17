@@ -67,7 +67,7 @@ public class OptimizerModeTests
 
         var runner = MakeRunner();
 
-        Assert.That(runner.CurrentOptimizers.Select(o => o.GetType()), Is.EqualTo(new[] { typeof(PerNodeAbsorptionRxTx) }));
+        Assert.That(runner.CurrentOptimizers.Select(o => o.GetType()), Is.EqualTo(new[] { typeof(PerNodeAbsorptionRxTx), typeof(PerNodeAbsorptionRxTx) }));
         Assert.That(Warnings(), Is.Empty);
     }
 
@@ -80,7 +80,7 @@ public class OptimizerModeTests
 
         var runner = MakeRunner();
 
-        Assert.That(runner.CurrentOptimizers.Select(o => o.GetType()), Is.EqualTo(new[] { typeof(PerNodeAbsorptionRxTx) }));
+        Assert.That(runner.CurrentOptimizers.Select(o => o.GetType()), Is.EqualTo(new[] { typeof(PerNodeAbsorptionRxTx), typeof(PerNodeAbsorptionRxTx) }));
         var warnings = Warnings();
         Assert.That(warnings, Has.Count.EqualTo(1), string.Join("; ", warnings));
         Assert.That(warnings[0], Does.Contain(optimizer.ToLowerInvariant()).And.Contain("removed").And.Contain("per_node_absorption"));
@@ -95,7 +95,7 @@ public class OptimizerModeTests
         Assert.That(Warnings(), Is.Empty);
 
         await WriteConfigAsync("legacy", t0.AddMinutes(1));
-        Assert.That(runner.CurrentOptimizers.Select(o => o.GetType()), Is.EqualTo(new[] { typeof(PerNodeAbsorptionRxTx) }));
+        Assert.That(runner.CurrentOptimizers.Select(o => o.GetType()), Is.EqualTo(new[] { typeof(PerNodeAbsorptionRxTx), typeof(PerNodeAbsorptionRxTx) }));
         Assert.That(Warnings(), Has.Count.EqualTo(1));
         Assert.That(Warnings()[0], Does.Contain("legacy"));
 
@@ -111,7 +111,7 @@ public class OptimizerModeTests
 
         var runner = MakeRunner();
 
-        Assert.That(runner.CurrentOptimizers.Select(o => o.GetType()), Is.EqualTo(new[] { typeof(PerNodeAbsorptionRxTx) }));
+        Assert.That(runner.CurrentOptimizers.Select(o => o.GetType()), Is.EqualTo(new[] { typeof(PerNodeAbsorptionRxTx), typeof(PerNodeAbsorptionRxTx) }));
         Assert.That(Warnings(), Has.Count.EqualTo(1));
         Assert.That(Warnings()[0], Does.Contain("bogus"));
     }

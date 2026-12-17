@@ -230,7 +230,7 @@ public class OptimizerDebugServiceTests
         var report = await _service.RunDryCycleAsync();
 
         Assert.That(report.DryRun, Is.True);
-        Assert.That(report.Proposals.Select(p => p.Optimizer), Is.EqualTo(_runner.OptimizerNames), "the configured set");
+        Assert.That(report.Proposals.Select(p => p.Optimizer), Is.EqualTo(_runner.OptimizerNames.Take(1)), "the fallback is not needed once the first passes");
         Assert.That(report.Selected, Is.Not.Null, "something passes the gate, so a live cycle would have applied it");
         Assert.That(report.Applied, Is.False);
         Assert.That(report.Proposals.Any(p => p.Applied), Is.False);
@@ -507,7 +507,7 @@ public class OptimizerDebugServiceTests
         var status = service.GetStatus();
         Assert.That(status.Mode, Is.EqualTo("per_node_absorption"));
         Assert.That(status.ConfiguredMode, Is.EqualTo(configured));
-        Assert.That(status.Optimizers, Is.EqualTo(new[] { "Per Node Absorption Rx Tx Adj" }));
+        Assert.That(status.Optimizers, Is.EqualTo(new[] { "Per Node Absorption Rx Tx Adj", "Per Node Absorption Rx Tx Adj (level kept)" }));
 
         var report = await service.RunDryCycleAsync();
         Assert.That(report.Note, Does.Contain($"'{configured}'").And.Contain(why).And.Contain("per_node_absorption runs"));
