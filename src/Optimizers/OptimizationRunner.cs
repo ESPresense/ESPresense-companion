@@ -325,8 +325,8 @@ internal class OptimizationRunner : BackgroundService
     /// one receiver sees, so on a home that has not changed, noise alone used to move settings by several
     /// dB every cycle along that ridge.
     ///
-    /// Fallback: when the anchored fit is refused, the same fit is tried with the home's level kept, so an anchor
-    /// whose rssi@1m is wrong cannot block the repair of a receiver that disagrees with the rest (specs/optimizer.md).
+    /// Fallback: when the device-frame gate refuses the anchored fit, the same fit is tried with the home's level kept, so an anchor
+    /// whose rssi@1m is wrong does not block the repair of a receiver that disagrees with the rest (specs/optimizer.md).
     ///
     /// Best of: proposals are all scored against the same incumbent and only the best is applied, rather
     /// than applied greedily in list order, which let an absorption-only proposal land on top of another

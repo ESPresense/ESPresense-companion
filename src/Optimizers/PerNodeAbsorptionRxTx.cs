@@ -1,6 +1,7 @@
 using ESPresense.Models;
 using MathNet.Numerics.LinearAlgebra;
 using MathNet.Numerics.Optimization;
+using MathNet.Numerics.Statistics;
 using ESPresense.Extensions;
 
 namespace ESPresense.Optimizers;
@@ -29,7 +30,7 @@ namespace ESPresense.Optimizers;
 /// txRefs from straying apart: rxOffset is placed by the anchors, not by where the incumbent sat.
 ///
 /// With <c>keepLevel</c> it is the fallback of specs/optimizer.md: each anchor's level is fitted too, with no
-/// reference, so anchors only say how receivers compare and the txRef prior keeps the home's level.
+/// reference, so anchors only say how receivers compare; KeepLevel then puts the level back.
 /// </summary>
 public class PerNodeAbsorptionRxTx : IOptimizer
 {
@@ -198,12 +199,40 @@ public class PerNodeAbsorptionRxTx : IOptimizer
             initial[t] = Math.Clamp(txPriorRef[id], lower[t], upper[t]);
         }
 
+        // Moves each group of connected receivers along the gauge so its median receiver stays where it was. The txRef
+        // prior alone would hold txRef instead, and push an error common to every node's txRef into every receiver.
+        void KeepLevel(Vector<double> x)
+        {
+            var links = measures.ToLookup(t => t.m.Rx.Id);
+            var unseen = rxIds.ToHashSet();
+            while (unseen.Count > 0)
+            {
+                var rxs = new HashSet<string>();
+                var txs = new HashSet<string>();
+                var queue = new Queue<string>([unseen.First()]);
+                while (queue.TryDequeue(out var rx))
+                {
+                    if (!unseen.Remove(rx)) continue;
+                    rxs.Add(rx);
+                    foreach (var tx in links[rx].Select(t => t.m.Tx.Id).Where(txs.Add).ToList())
+                        foreach (var t in measures.Where(t => t.m.Tx.Id == tx)) queue.Enqueue(t.m.Rx.Id);
+                }
+
+                var shift = rxs.Select(id => x[rxIndex[id]] - initial[rxIndex[id]]
+                    + 10 * (x[rxIndex[id] + 1] - initial[rxIndex[id] + 1]) * links[id].Average(t => t.logD)).Median();
+                foreach (var i in rxs.Select(id => rxIndex[id]).Concat(txs.Select(id => txIndex[id])))
+                    x[i] = Math.Clamp(x[i] - shift, lower[i], upper[i]);
+            }
+        }
+
         try
         {
             var solver = new BfgsBMinimizer(1e-8, 1e-8, 1e-8, 10000);
             var result = solver.FindMinimum(ObjectiveFunction.Gradient(Objective, Gradient), lower, upper, initial);
             var x = result.MinimizingPoint.Clone();
             for (int i = 0; i < totalParams; i++) x[i] = Math.Clamp(x[i], lower[i], upper[i]);
+
+            if (_keepLevel) KeepLevel(x);
 
             // Each node's own dB residuals at the fitted values, rather than the global objective, which
             // is the same for every node and includes the priors.

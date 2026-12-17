@@ -126,7 +126,7 @@ internal static class OptimizationCycle
         var scored = new List<(IOptimizer Optimizer, OptimizationResults Results, OptimizerScore Score, OptimizerGates Gates, OptimizerGateDecision Decision)>();
         foreach (var optimizer in optimizers)
         {
-            if (optimizer.IsFallback && scored.Any(s => s.Decision == OptimizerGateDecision.Passed)) continue;
+            if (optimizer.IsFallback && scored.Count > 0 && scored.All(s => s.Decision != OptimizerGateDecision.DeviceFrame)) continue;
             var results = optimizer.Optimize(os, currentSettings).QuantizeForApplication();
             foreach (var id in results.Nodes.Keys.Where(excluded.Contains).ToArray()) results.Nodes.Remove(id);
             if (optimizer.IsFallback && results.Nodes.Count == 0) continue;
