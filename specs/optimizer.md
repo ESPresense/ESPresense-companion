@@ -23,25 +23,28 @@ readings it was not fitted to. Nothing is applied unless it passes every gate.
 2. **Level-kept fit.** Only when the home has anchors and the anchored fit was refused for
    shifting the whole home's level (the device-frame gate). Any other refusal is final, so
    noise does not get a second chance.
-   Treat each anchor's level as unknown, then move the result so that the middle receiver
-   ends where it started. Anchors still show how receivers compare with each other.
-   Receivers that share no transmitter, directly or through others, are separate groups.
-   Each group keeps its own level.
+   Treat each anchor's level as unknown, so anchors only show how receivers compare with
+   each other. Take the middle receiver as right, and propose new settings only for
+   receivers that disagree with it by 3 dB or more. Everything else stays exactly as it was:
+   the other receivers and every `tx_ref_rssi`.
 
-The second proposal passes the same gates as the first. It is a fallback rather than a
-competitor, so anchors with a correct `rssi@1m` still place the level.
+The second proposal passes the same gates as the first. It repairs receivers; only the
+anchored fit moves the home's level.
 
-| Home | Result | Why |
+| Home | Fallback | Why |
 | --- | --- | --- |
-| No anchors | One proposal, as before | There is no anchor level to disagree about. |
-| Only anchors transmit, no nodes | One proposal, as before | Nothing but the anchors places the level. |
-| Every node's `tx_ref_rssi` is 4 dB wrong, receivers right | Receivers stay | Keeping `tx_ref_rssi` instead would push the 4 dB into every receiver. |
-| A garage receiver hears only its own anchor | It stays | Nothing shows whether the receiver or the anchor is wrong. |
-| Anchored fit passes | It is applied; the fallback is not tried | Anchors can correct the whole home. |
-| One receiver reads 8 dB loud and an anchor's `rssi@1m` is set 8 dB too weak | The fallback repairs the receiver | The wrong anchor moves the whole home, so the anchored fit is refused. |
-| Nothing is wrong | Settings stay, apart from rare small moves | Noise must not move settings. |
+| One receiver reads 8 dB loud and an anchor's `rssi@1m` is set 8 dB too weak | Repairs that receiver only | The wrong anchor moves the whole home, so the anchored fit is refused. |
+| Anchored fit passes | Not tried | Anchors can correct the whole home. |
+| No anchors, or only anchors transmit | Not tried | There is no disagreement about the level, or nothing but the anchors to place it. |
+| Every node's `tx_ref_rssi` is 4 dB wrong, receivers right | Proposes nothing | Keeping `tx_ref_rssi` instead would push the 4 dB into every receiver. |
+| A receiver disagrees by 2 dB | Leaves it | Walls alone cause about 4 dB per link. Following them every cycle would let the home drift. |
+| A garage receiver hears only its own anchor | Leaves it | Nothing shows whether the receiver or the anchor is wrong. |
+| A receiver's firmware does not report the offset it used | Leaves it, and does not count it as a middle receiver | Its offset cannot be fitted. |
 
-Keep the middle receiver, not the average, so one receiver 10 dB off does not drag the rest.
+Receivers that share no transmitter, directly or through others, are separate groups, each
+with its own middle receiver. Use the middle receiver, not the average, so one receiver 10 dB
+off does not drag the rest. If most receivers are wrong the same way, the middle one is wrong
+too, and only correct anchors can fix that.
 
 Without the fallback, one anchor set too weak can block most repairs of a receiver that reads
 loud. The shift it asks for and the repair arrive in one proposal, and refusing the shift

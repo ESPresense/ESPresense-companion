@@ -30,7 +30,7 @@ namespace ESPresense.Optimizers;
 /// txRefs from straying apart: rxOffset is placed by the anchors, not by where the incumbent sat.
 ///
 /// With <c>keepLevel</c> it is the fallback of specs/optimizer.md: each anchor's level is fitted too, with no
-/// reference, so anchors only say how receivers compare; KeepLevel then puts the level back.
+/// reference, so anchors only say how receivers compare, and only receivers that disagree with the rest are proposed.
 /// </summary>
 public class PerNodeAbsorptionRxTx : IOptimizer
 {
@@ -53,6 +53,9 @@ public class PerNodeAbsorptionRxTx : IOptimizer
 
     /// <summary>Prior weight on txRef: a 2 dB departure from the advertised reference costs as much as a ~1.4 dB residual.</summary>
     private const double TxRefPrior = 0.5;
+
+    /// <summary>How far (dB) a receiver must disagree with the rest before the level-kept fit changes it. Link error is about 4 dB.</summary>
+    private const double MinDisagreementDb = 3;
 
     public PerNodeAbsorptionRxTx(State state, ILogger<PerNodeAbsorptionRxTx> logger, bool keepLevel = false)
     {
@@ -186,7 +189,8 @@ public class PerNodeAbsorptionRxTx : IOptimizer
         {
             int r = rxIndex[id];
             existingSettings.TryGetValue(id, out var ns);
-            lower[r] = optimization.RxOffsetRssiMin; upper[r] = optimization.RxOffsetRssiMax;
+            // With the level kept, the limits apply once the level is back; before that they would clip good receivers.
+            (lower[r], upper[r]) = _keepLevel ? (-100, 100) : (optimization.RxOffsetRssiMin, optimization.RxOffsetRssiMax);
             lower[r + 1] = optimization.AbsorptionMin; upper[r + 1] = optimization.AbsorptionMax;
             initial[r] = Math.Clamp(ns?.Calibration?.RxOffsetRssi ?? 0, lower[r], upper[r]);
             initial[r + 1] = Math.Clamp(ns?.Calibration?.Absorption ?? midAbsorption, lower[r + 1], upper[r + 1]);
@@ -199,10 +203,12 @@ public class PerNodeAbsorptionRxTx : IOptimizer
             initial[t] = Math.Clamp(txPriorRef[id], lower[t], upper[t]);
         }
 
-        // Moves each group of connected receivers along the gauge so its median receiver stays where it was. The txRef
-        // prior alone would hold txRef instead, and push an error common to every node's txRef into every receiver.
-        void KeepLevel(Vector<double> x)
+        // How far each receiver's level moves once its group's middle receiver is put back where it was. Receivers are in
+        // one group when they share a transmitter, directly or through others. A lone receiver has nothing to be compared
+        // with, and one whose readings lack their rxOffset cannot be re-based, so neither is returned.
+        Dictionary<string, (double RxOffset, double Moved)> Disagreements(Vector<double> x)
         {
+            var found = new Dictionary<string, (double, double)>();
             var links = measures.ToLookup(t => t.m.Rx.Id);
             var unseen = rxIds.ToHashSet();
             while (unseen.Count > 0)
@@ -218,11 +224,18 @@ public class PerNodeAbsorptionRxTx : IOptimizer
                         foreach (var t in measures.Where(t => t.m.Tx.Id == tx)) queue.Enqueue(t.m.Rx.Id);
                 }
 
-                var shift = rxs.Select(id => x[rxIndex[id]] - initial[rxIndex[id]]
-                    + 10 * (x[rxIndex[id] + 1] - initial[rxIndex[id] + 1]) * links[id].Average(t => t.logD)).Median();
-                foreach (var i in rxs.Select(id => rxIndex[id]).Concat(txs.Select(id => txIndex[id])))
-                    x[i] = Math.Clamp(x[i] - shift, lower[i], upper[i]);
+                rxs.RemoveWhere(id => links[id].Any(t => t.m.RssiRxOffset == null));
+                if (rxs.Count < 2) continue;
+                var moved = rxs.ToDictionary(id => id, id =>
+                {
+                    existingSettings.TryGetValue(id, out var ns);
+                    return x[rxIndex[id]] - (ns?.Calibration?.RxOffsetRssi ?? OptimizationResults.DefaultRxOffsetRssi)
+                        + 10 * (x[rxIndex[id] + 1] - (ns?.Calibration?.Absorption ?? OptimizationResults.DefaultAbsorption)) * links[id].Average(t => t.logD);
+                });
+                var shift = moved.Values.Median();
+                foreach (var id in rxs) found[id] = (x[rxIndex[id]] - shift, moved[id] - shift);
             }
+            return found;
         }
 
         try
@@ -232,13 +245,23 @@ public class PerNodeAbsorptionRxTx : IOptimizer
             var x = result.MinimizingPoint.Clone();
             for (int i = 0; i < totalParams; i++) x[i] = Math.Clamp(x[i], lower[i], upper[i]);
 
-            if (_keepLevel) KeepLevel(x);
-
             // Each node's own dB residuals at the fitted values, rather than the global objective, which
             // is the same for every node and includes the priors.
             var rms = new NodeResidualRms();
             for (int i = 0; i < measures.Count; i++)
                 rms.Add(measures[i].m, Residual(x, i), weights[i]);
+
+            if (_keepLevel)
+            {
+                foreach (var (id, (rxOffset, moved)) in Disagreements(x).Where(d => Math.Abs(d.Value.Moved) >= MinDisagreementDb))
+                {
+                    var n = or.Nodes.GetOrAdd(id);
+                    n.RxOffsetRssi = Math.Clamp(rxOffset, optimization.RxOffsetRssiMin, optimization.RxOffsetRssiMax);
+                    n.Absorption = x[rxIndex[id] + 1];
+                    n.Error = rms.Get(id);
+                }
+                return or;
+            }
 
             foreach (var id in rxIds)
             {
