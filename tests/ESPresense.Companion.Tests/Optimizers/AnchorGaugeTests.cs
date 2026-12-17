@@ -410,6 +410,15 @@ public class AnchorGaugeTests
             Assert.That(cycle.SelectedResults!.Nodes.ContainsKey(id), Is.False, $"{id} is an anchor; its level is fitted but never proposed");
     }
 
+    /// <summary>The fallback keeps the level by holding nodes near their txRef. With only anchors transmitting it has nothing to hold.</summary>
+    [Test]
+    public void Fallback_OnlyAnchorsTransmit_ProposesNothing()
+    {
+        var results = Live().Single(o => o.IsFallback).Optimize(Synth(nodeToNode: false), new Dictionary<string, NodeSettings>());
+
+        Assert.That(results.Nodes, Is.Empty);
+    }
+
     /// <summary>With nothing wrong but the anchors, neither proposal may move a setting.</summary>
     [Test]
     public void Cycle_WrongAnchors_NothingElseWrong_AppliesNothing()

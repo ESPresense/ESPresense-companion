@@ -81,7 +81,8 @@ public class PerNodeAbsorptionRxTx : IOptimizer
             .ToList();
 
         var anchorIds = measures.Where(t => t.m.HeldTxRef != null).Select(t => t.m.Tx.Id).ToHashSet();
-        if (_keepLevel && anchorIds.Count == 0) return or; // nothing moved the level, so this would repeat the first fit
+        // Without anchors this would repeat the first fit; without node transmitters nothing would hold the level.
+        if (_keepLevel && (anchorIds.Count == 0 || measures.All(t => anchorIds.Contains(t.m.Tx.Id)))) return or;
 
         if (measures.Count < 3)
         {

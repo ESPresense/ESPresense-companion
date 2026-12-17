@@ -30,6 +30,7 @@ competitor, so anchors with a correct `rssi@1m` still place the level.
 | Home | Result | Why |
 | --- | --- | --- |
 | No anchors | One proposal, as before | There is no anchor level to disagree about. |
+| Only anchors transmit, no nodes | One proposal, as before | Nothing but the anchors places the level. |
 | Anchored fit passes | It is applied; the fallback is not tried | Anchors can correct the whole home. |
 | One receiver is 8 dB off and an anchor's `rssi@1m` is 8 dB wrong | The fallback repairs the receiver | The wrong anchor moves the whole home, so the anchored fit is refused. |
 | Nothing is wrong | Neither passes; settings stay | Noise must not move settings. |
