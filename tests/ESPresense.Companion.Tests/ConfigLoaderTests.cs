@@ -88,10 +88,14 @@ public class ConfigLoaderTests
     [TestCase(0.05, 6.9, "Upstairs Hall")] // Outside wall
     [TestCase(4.5, 7.5, "Upstairs Hall")] // Back Stairs
     [TestCase(10.4, 6.4, "Upstairs Hall")] // Upstairs Hallway
-    [TestCase(8.5, 9.9, "Upstairs Hall")] // Landing by Office
+    [TestCase(8.5, 9.9, "Upstairs Hall")] // Master landing
     [TestCase(7.5, 8.0, "Upstairs Hall")] // Either side of Master's angled wall
     [TestCase(7.5, 8.3, "Master")]
-    public async Task ExampleConfig_UpstairsPointsBelongToOneRoom(double x, double y, string expected)
+    [TestCase(9.2, 10.9, "Upstairs Hall")] // Walkway along Office
+    [TestCase(9.2, 11.3, "Office")]
+    [TestCase(10.2, 11.4, "Upstairs Hall")] // Top of the front stairs
+    [TestCase(11.6, 11.5)] // Open above the foyer
+    public async Task ExampleConfig_UpstairsRoomAssignment(double x, double y, params string[] expected)
     {
         using var loader = new ConfigLoader(_tempDir);
         await loader.LoadAsync();
@@ -101,7 +105,7 @@ public class ConfigLoaderTests
 
         var point = new Point2D(x, y);
         var rooms = floor.Rooms.Values.Where(r => r.Polygon!.EnclosesPoint(point));
-        Assert.That(rooms.Select(r => r.Name), Is.EqualTo(new[] { expected }));
+        Assert.That(rooms.Select(r => r.Name), Is.EqualTo(expected));
     }
 
     [Test]
