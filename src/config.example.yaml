@@ -340,8 +340,12 @@ nodes:
     point: [-2, 15, 0.5]
     floors: ["first"]
 
-# Devices to track
+# Devices to track. Temperature, humidity and battery sensors appear automatically
+# in Home Assistant when a tracked device reports them.
 devices:
+  # - id: name:gvh5105_1128
+  #   name: Upstairs Govee
+  #   sensor_timeout_secs: 300  # Optional, seconds since the last reading of each field
   - name: "*" # Track all named devices
   - id: "tile:*" # Track all tiles
   - id: "irk:*" # Track all IRKs

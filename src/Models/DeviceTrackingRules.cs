@@ -10,7 +10,9 @@ namespace ESPresense.Models;
 /// The name configured for the device, when it matched a literal <c>devices[].id</c> entry that has one.
 /// The caller applies it; the rules never touch the device.
 /// </param>
-public readonly record struct TrackDecision(bool Track, string? ConfiguredName = null)
+/// <param name="SensorTimeoutSecs">Freshness interval from the same matching rule.</param>
+public readonly record struct TrackDecision(bool Track, string? ConfiguredName = null,
+    int SensorTimeoutSecs = ConfigDevice.DefaultSensorTimeoutSecs)
 {
     public static readonly TrackDecision NotTracked = new(false);
 }
@@ -28,13 +30,13 @@ public sealed class DeviceTrackingRules
 
     private readonly IReadOnlyDictionary<string, ConfigDevice> _byId;
     private readonly IReadOnlyDictionary<string, ConfigDevice> _byName;
-    private readonly Glob[] _idGlobs;
-    private readonly Glob[] _nameGlobs;
+    private readonly (Glob Pattern, int Timeout)[] _idGlobs;
+    private readonly (Glob Pattern, int Timeout)[] _nameGlobs;
     private readonly (Glob? Id, Glob? Name)[] _excludes;
 
     private DeviceTrackingRules(
         IReadOnlyDictionary<string, ConfigDevice> byId, IReadOnlyDictionary<string, ConfigDevice> byName,
-        Glob[] idGlobs, Glob[] nameGlobs, (Glob? Id, Glob? Name)[] excludes)
+        (Glob Pattern, int Timeout)[] idGlobs, (Glob Pattern, int Timeout)[] nameGlobs, (Glob? Id, Glob? Name)[] excludes)
     {
         _byId = byId;
         _byName = byName;
@@ -70,25 +72,25 @@ public sealed class DeviceTrackingRules
 
         // Patterns without wildcards are dictionary lookups; first entry for a given id/name wins.
         var byId = new Dictionary<string, ConfigDevice>(StringComparer.OrdinalIgnoreCase);
-        var idGlobs = new List<Glob>();
+        var idGlobs = new List<(Glob Pattern, int Timeout)>();
         foreach (var d in devices)
             if (!string.IsNullOrWhiteSpace(d.Id))
             {
                 var glob = Compile(d.Id, logger);
                 if (glob == null) continue;
                 if (glob.Tokens.All(t => t is LiteralToken)) byId.TryAdd(d.Id, d);
-                else idGlobs.Add(glob);
+                else idGlobs.Add((glob, d.SensorTimeoutSecs));
             }
 
         var byName = new Dictionary<string, ConfigDevice>(StringComparer.OrdinalIgnoreCase);
-        var nameGlobs = new List<Glob>();
+        var nameGlobs = new List<(Glob Pattern, int Timeout)>();
         foreach (var d in devices)
             if (!string.IsNullOrWhiteSpace(d.Name))
             {
                 var glob = Compile(d.Name, logger);
                 if (glob == null) continue;
                 if (glob.Tokens.All(t => t is LiteralToken)) byName.TryAdd(d.Name, d);
-                else nameGlobs.Add(glob);
+                else nameGlobs.Add((glob, d.SensorTimeoutSecs));
             }
 
         var excludes = (c?.ExcludeDevices ?? [])
@@ -128,12 +130,17 @@ public sealed class DeviceTrackingRules
         if (IsExcluded(id, name)) return TrackDecision.NotTracked;
 
         if (_byId.TryGetValue(id, out var byId))
-            return new TrackDecision(true, string.IsNullOrWhiteSpace(byId.Name) ? null : byId.Name);
+            return new TrackDecision(true, string.IsNullOrWhiteSpace(byId.Name) ? null : byId.Name, byId.SensorTimeoutSecs);
 
         var hasName = !string.IsNullOrWhiteSpace(name);
-        if (hasName && _byName.ContainsKey(name!)) return new TrackDecision(true);
-        if (!string.IsNullOrWhiteSpace(id) && _idGlobs.Any(g => g.IsMatch(id))) return new TrackDecision(true);
-        if (hasName && _nameGlobs.Any(g => g.IsMatch(name!))) return new TrackDecision(true);
+        if (hasName && _byName.TryGetValue(name!, out var byName))
+            return new TrackDecision(true, SensorTimeoutSecs: byName.SensorTimeoutSecs);
+        if (!string.IsNullOrWhiteSpace(id))
+            foreach (var (pattern, timeout) in _idGlobs)
+                if (pattern.IsMatch(id)) return new TrackDecision(true, SensorTimeoutSecs: timeout);
+        if (hasName)
+            foreach (var (pattern, timeout) in _nameGlobs)
+                if (pattern.IsMatch(name!)) return new TrackDecision(true, SensorTimeoutSecs: timeout);
         return TrackDecision.NotTracked;
     }
 }
