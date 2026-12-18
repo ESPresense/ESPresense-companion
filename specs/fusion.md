@@ -103,6 +103,13 @@ geometry. Coordinate smoothing alone does not smooth room transitions, because
 room assignment comes from the selected scenario. Keep these distinctions when
 changing filtering or introducing quality-based fallback.
 
+## Room assignment
+
+Use the room outlines on the selected floor. In the example, (8, 12) falls
+in Den downstairs and Office upstairs. The walkway from Master to the front
+stairs belongs to Upstairs Hall. Leave the open space above the foyer
+unassigned so a position there does not put a device on the walkway.
+
 ## Verification
 
 [SparseReadingPresenceTests](../tests/ESPresense.Companion.Tests/Services/SparseReadingPresenceTests.cs)
