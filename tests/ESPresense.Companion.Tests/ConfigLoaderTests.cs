@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using ESPresense.Models;
 using ESPresense.Services;
+using MathNet.Spatial.Euclidean;
 
 namespace ESPresense.Companion.Tests;
 
@@ -81,6 +83,25 @@ public class ConfigLoaderTests
         // Second load of the freshly created file must be a no-op (mtime is read after creation).
         await loader.LoadAsync();
         Assert.That(changes, Is.EqualTo(1));
+    }
+
+    [TestCase(0.05, 6.9, "Upstairs Hall")] // Outside wall
+    [TestCase(4.5, 7.5, "Upstairs Hall")] // Back Stairs
+    [TestCase(10.4, 6.4, "Upstairs Hall")] // Upstairs Hallway
+    [TestCase(8.5, 9.9, "Upstairs Hall")] // Landing by Office
+    [TestCase(7.5, 8.0, "Upstairs Hall")] // Either side of Master's angled wall
+    [TestCase(7.5, 8.3, "Master")]
+    public async Task ExampleConfig_UpstairsPointsBelongToOneRoom(double x, double y, string expected)
+    {
+        using var loader = new ConfigLoader(_tempDir);
+        await loader.LoadAsync();
+        var config = loader.Config!;
+        var floor = new Floor();
+        floor.Update(config, config.Floors.Single(f => f.Id == "second"));
+
+        var point = new Point2D(x, y);
+        var rooms = floor.Rooms.Values.Where(r => r.Polygon!.EnclosesPoint(point));
+        Assert.That(rooms.Select(r => r.Name), Is.EqualTo(new[] { expected }));
     }
 
     [Test]
