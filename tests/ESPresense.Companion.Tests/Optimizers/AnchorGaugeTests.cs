@@ -358,4 +358,184 @@ public class AnchorGaugeTests
         Assert.That(NodeIds.Average(id => freeFromTrue.Nodes[id].RxOffsetRssi!.Value - freeFromDrifted.Nodes[id].RxOffsetRssi!.Value),
             Is.EqualTo(-Drift).Within(0.5), "sanity: without anchors the prior still places the gauge where the incumbent is");
     }
+
+    /// <summary>The optimizers a live cycle runs.</summary>
+    private IReadOnlyList<IOptimizer> Live()
+    {
+        var mqtt = new Mock<IMqttCoordinator>();
+        var nss = new NodeSettingsStore(mqtt.Object, NullLogger<NodeSettingsStore>.Instance);
+        return new OptimizationRunner(_state, nss, NullLogger<OptimizationRunner>.Instance, _configLoader, Mock.Of<ILeaseService>(), NullLoggerFactory.Instance).CurrentOptimizers;
+    }
+
+    private OptimizationResults Fallback(OptimizationSnapshot os, Dictionary<string, NodeSettings> settings) => Live().Single(o => o.IsFallback).Optimize(os, settings);
+
+    /// <summary>The true calibration with one receiver's rxOffset <paramref name="off"/> dB wrong.</summary>
+    private static Func<string, NodeSettings> OneReceiverOff(string receiver, double off) => id =>
+    {
+        var ns = new NodeSettings(id);
+        if (!Bias.TryGetValue(id, out var bias)) return ns;
+        ns.Calibration.TxRefRssi = (int)NodeTxRef;
+        ns.Calibration.RxOffsetRssi = (int)(bias + (id == receiver ? off : 0));
+        ns.Calibration.Absorption = Absorption;
+        return ns;
+    };
+
+    private static void AssertRepairsOnly(string receiver, OptimizationResults results)
+    {
+        Assert.That(results.Nodes.Keys, Is.EquivalentTo(new[] { receiver }), "every other receiver, and every txRef, stays as it was");
+        Assert.That(results.Nodes[receiver].RxOffsetRssi, Is.EqualTo(Bias[receiver]).Within(1.5), $"{receiver} rxOffset");
+        Assert.That(results.Nodes[receiver].TxRefRssi, Is.Null);
+    }
+
+    private OptimizationCycleResult CycleWithAnchorRefError(double refError, Func<string, NodeSettings> settings, string? anchor = null)
+    {
+        OptimizationSnapshot Wrong()
+        {
+            var os = Synth();
+            foreach (var m in os.Measures.Where(m => m.Tx.IsAnchor && (anchor == null || m.Tx.Id == anchor))) m.RefRssi += refError;
+            return os;
+        }
+        var training = Wrong();
+        return OptimizationCycle.Evaluate(training, new List<OptimizationSnapshot> { training, Wrong(), Wrong() },
+            new ConfigOptimization { Enabled = true, MinSamples = 5 }, Live(), settings, dryRun: true, DateTime.UtcNow);
+    }
+
+    /// <summary>
+    /// Wrong anchors must not block the repair of one bad receiver. The anchored fit moves the whole home to suit
+    /// them, the device-frame gate refuses that, and the repair used to be thrown out with it, every cycle.
+    /// </summary>
+    [TestCase("n01", 6)]
+    [TestCase("n03", 6)]
+    [TestCase("n06", 6)]
+    public void Cycle_WrongAnchors_StillRepairsOneBadReceiver(string receiver, double off)
+    {
+        var cycle = CycleWithAnchorRefError(-6, OneReceiverOff(receiver, off));
+
+        Assert.That(cycle.Report.Proposals[0].Decision, Is.Not.EqualTo(OptimizerGateDecision.Selected), "sanity: the anchored fit is refused");
+        Assert.That(cycle.SelectedResults, Is.Not.Null, "the receiver should be repaired anyway");
+        AssertRepairsOnly(receiver, cycle.SelectedResults!);
+    }
+
+    /// <summary>With only anchors transmitting, nothing but the anchors can place the level.</summary>
+    [Test]
+    public void Fallback_OnlyAnchorsTransmit_ProposesNothing()
+    {
+        Assert.That(Fallback(Synth(nodeToNode: false), NodeIds.ToDictionary(id => id, OneReceiverOff("n01", 6))).Nodes, Is.Empty);
+    }
+
+    /// <summary>One wrong anchor among correct ones is enough to have the anchored fit refused.</summary>
+    [Test]
+    public void Cycle_OneWrongAnchor_StillRepairsOneBadReceiver()
+    {
+        var cycle = CycleWithAnchorRefError(-12, OneReceiverOff("n01", 6), anchor: "a1");
+
+        Assert.That(cycle.Report.Proposals[0].Decision, Is.EqualTo(OptimizerGateDecision.DeviceFrame), "sanity: the anchored fit is refused");
+        AssertRepairsOnly("n01", cycle.SelectedResults!);
+    }
+
+    /// <summary>An error common to every node's txRef must stay out of receivers that are right, also where it would carry them past their limits.</summary>
+    [TestCase(-6)]
+    [TestCase(4)]
+    [TestCase(20)]
+    public void Fallback_EveryNodeTxRefWrong_ProposesNothing(int error)
+    {
+        var settings = NodeIds.ToDictionary(id => id, OneReceiverOff("n01", 0));
+        foreach (var ns in settings.Values) ns.Calibration.TxRefRssi = (int)NodeTxRef + error;
+
+        Assert.That(Fallback(Synth(), settings).Nodes, Is.Empty);
+    }
+
+    /// <summary>The middle receiver is taken as right, not the average: two bad receivers of eight must not drag the rest.</summary>
+    [Test]
+    public void Fallback_TwoBadReceivers_LeavesTheRest()
+    {
+        var settings = NodeIds.ToDictionary(id => id, id => OneReceiverOff(id is "n07" or "n08" ? id : "", -15)(id));
+
+        var results = Fallback(Synth(), settings);
+
+        Assert.That(results.Nodes.Keys, Is.EquivalentTo(new[] { "n07", "n08" }));
+        foreach (var id in results.Nodes.Keys) Assert.That(results.Nodes[id].RxOffsetRssi, Is.EqualTo(Bias[id]).Within(1.5), $"{id} rxOffset");
+    }
+
+    /// <summary>A receiver with no absorption set runs at the default, not at the middle of the limits, so only a true disagreement counts.</summary>
+    [Test]
+    public void Fallback_AbsorptionUnset_MeasuresFromTheDefault()
+    {
+        var os = Synth();
+        foreach (var m in os.Measures) m.Rssi += 10 * (Absorption - OptimizationResults.DefaultAbsorption) * Math.Log10(m.Rx.Location.DistanceTo(m.Tx.Location));
+        var settings = NodeIds.ToDictionary(id => id, OneReceiverOff("n01", 6));
+        foreach (var id in NodeIds.Where(id => id != "n02" && id != "n03")) settings[id].Calibration.Absorption = null;
+        foreach (var id in new[] { "n02", "n03" }) settings[id].Calibration.Absorption = OptimizationResults.DefaultAbsorption;
+
+        Assert.That(Fallback(os, settings).Nodes.Keys, Is.EquivalentTo(new[] { "n01" }));
+    }
+
+    /// <summary>A receiver that hears only its own anchor says nothing about which of the two is wrong, so it stays.</summary>
+    [Test]
+    public void Fallback_ReceiverHearingOnlyItsOwnAnchor_StaysPut()
+    {
+        var os = Synth();
+        os.Measures.RemoveAll(m => m.Tx.Id == "n08" || (m.Rx.Id == "n08") != (m.Tx.Id == "a2"));
+        foreach (var m in os.Measures.Where(m => m.Tx.Id == "a2")) m.RefRssi += 8;
+        var settings = NodeIds.ToDictionary(id => id, OneReceiverOff("n01", 6));
+        settings["n08"].Calibration.Absorption = 2.2;
+
+        AssertRepairsOnly("n01", Fallback(os, settings));
+    }
+
+    /// <summary>An offset the readings do not carry cannot be fitted, and must not stop the others being repaired.</summary>
+    [Test]
+    public void Fallback_ReceiverNotReportingItsOffset_StaysPut()
+    {
+        var os = Synth();
+        foreach (var m in os.Measures.Where(m => m.Rx.Id == "n05")) m.RssiRxOffset = null;
+        var settings = NodeIds.ToDictionary(id => id, OneReceiverOff("n01", 6));
+        foreach (var ns in settings.Values) ns.Calibration.TxRefRssi = (int)NodeTxRef + 4;
+
+        AssertRepairsOnly("n01", Fallback(os, settings));
+    }
+
+    [Test]
+    public void Fallback_NoAnchors_ProposesNothing()
+        => Assert.That(Fallback(Synth(anchors: false), NodeIds.ToDictionary(id => id, OneReceiverOff("n01", 6))).Nodes, Is.Empty);
+
+    /// <summary>Only the device-frame gate hands over to the fallback, so noise does not get a second try.</summary>
+    [Test]
+    public void Cycle_AnchoredFitNotBetter_DoesNotTryTheFallback()
+    {
+        var cycle = CycleWithAnchorRefError(0, OneReceiverOff("n01", 0));
+
+        Assert.That(cycle.Report.Proposals, Has.Count.EqualTo(1));
+        Assert.That(cycle.Report.Proposals[0].Decision, Is.EqualTo(OptimizerGateDecision.NotBetter));
+    }
+
+    /// <summary>With nothing wrong but the anchors, neither proposal may move a setting.</summary>
+    [Test]
+    public void Cycle_WrongAnchors_NothingElseWrong_AppliesNothing()
+    {
+        var cycle = CycleWithAnchorRefError(-6, OneReceiverOff("n01", 0));
+
+        Assert.That(cycle.Selected, Is.Null);
+    }
+
+    /// <summary>Anchors that are right still place the level: the fallback is not tried once the anchored fit passes.</summary>
+    [Test]
+    public void Cycle_AnchoredFitAccepted_SkipsTheFallback()
+    {
+        var cycle = CycleWithAnchorRefError(0, OneReceiverOff("n01", 6));
+
+        Assert.That(cycle.Report.Proposals.Select(p => p.Decision), Is.EqualTo(new[] { OptimizerGateDecision.Selected }));
+    }
+
+    /// <summary>Without anchors the two fits would be the same, so the fallback proposes nothing and is not reported.</summary>
+    [Test]
+    public void Cycle_NoAnchors_HasNoFallbackProposal()
+    {
+        var training = Synth(anchors: false);
+        var cycle = OptimizationCycle.Evaluate(training, new List<OptimizationSnapshot> { training, Synth(anchors: false) },
+            new ConfigOptimization { Enabled = true, MinSamples = 5 }, Live(), OneReceiverOff("n01", 0), dryRun: true, DateTime.UtcNow);
+
+        Assert.That(cycle.Report.Proposals, Has.Count.EqualTo(1));
+        Assert.That(cycle.Selected, Is.Null);
+    }
 }
