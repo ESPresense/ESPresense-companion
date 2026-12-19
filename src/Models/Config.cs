@@ -292,6 +292,11 @@ namespace ESPresense.Models
 
     public partial class ConfigDevice
     {
+        public const int DefaultSensorTimeoutSecs = 300;
+
+        [YamlMember(Alias = "sensor_timeout_secs")]
+        public int SensorTimeoutSecs { get; set; } = DefaultSensorTimeoutSecs;
+
         [YamlMember(Alias = "name")]
         public string? Name { get; set; }
 

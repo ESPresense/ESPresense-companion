@@ -41,6 +41,7 @@ builder.Services.AddSingleton<IMqttCoordinator>(provider => provider.GetRequired
 builder.Services.AddSingleton<TelemetryService>();
 builder.Services.AddSingleton<GlobalEventDispatcher>();
 builder.Services.AddSingleton<DeviceTracker>();
+builder.Services.AddSingleton<DeviceSensorService>();
 builder.Services.AddSingleton<SupervisorConfigLoader>();
 builder.Services.AddSingleton(a => new DeviceHistoryStore(storageDir, a.GetRequiredService<ConfigLoader>(), a.GetRequiredService<ILogger<DeviceHistoryStore>>()));
 builder.Services.AddSingleton<DeviceSettingsStore>();
@@ -58,14 +59,16 @@ builder.Services.AddSingleton<IDeviceHistoryWriter, DeviceHistoryWriter>();
 builder.Services.AddSingleton<LeaseService>();
 builder.Services.AddSingleton<ILeaseService>(provider => provider.GetRequiredService<LeaseService>());
 
+// Register retained-message consumers before any hosted publisher opens the MQTT connection.
+builder.Services.AddHostedService(provider => provider.GetRequiredService<DeviceSettingsStore>());
+builder.Services.AddHostedService(provider => provider.GetRequiredService<NodeSettingsStore>());
+builder.Services.AddHostedService(provider => provider.GetRequiredService<NodeTelemetryStore>());
+builder.Services.AddHostedService(provider => provider.GetRequiredService<DeviceTracker>());
+builder.Services.AddHostedService(provider => provider.GetRequiredService<DeviceSensorService>());
 builder.Services.AddHostedService<MultiScenarioLocator>();
 // A singleton as well as a hosted service, so OptimizerDebugService reads the same runner's history and last cycle.
 builder.Services.AddSingleton<OptimizationRunner>();
 builder.Services.AddHostedService(provider => provider.GetRequiredService<OptimizationRunner>());
-builder.Services.AddHostedService(provider => provider.GetRequiredService<DeviceTracker>());
-builder.Services.AddHostedService(provider => provider.GetRequiredService<DeviceSettingsStore>());
-builder.Services.AddHostedService(provider => provider.GetRequiredService<NodeSettingsStore>());
-builder.Services.AddHostedService(provider => provider.GetRequiredService<NodeTelemetryStore>());
 builder.Services.AddHostedService(provider => provider.GetRequiredService<TelemetryService>());
 builder.Services.AddHostedService<DeviceCleanupService>();
 builder.Services.AddSingleton<State>();

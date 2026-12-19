@@ -427,4 +427,33 @@ public class MqttConnectionTests
 
         await loop.WaitAsync(Timeout);
     }
+    [Test]
+    public async Task RetainedSensorDiscoveryDuringSubscriptionUsesConfiguredPrefix()
+    {
+        var h = new Harness();
+        h.Config.DiscoveryTopic = "custom-ha";
+        using var coordinator = new MqttCoordinator(h.Connection);
+        var received = new List<ESPresense.Events.PreviousDeviceDiscoveredEventArgs>();
+        coordinator.PreviousDeviceDiscovered += (_, e) => received.Add(e);
+        var reading = new List<ESPresense.Events.DeviceMessageEventArgs>();
+        coordinator.DeviceMessageReceivedAsync += e => { reading.Add(e); return Task.CompletedTask; };
+        h.Configure = client => client.OnSubscribed = filter =>
+        {
+            if (filter == "custom-ha/sensor/+/config")
+                return client.DeliverAsync("custom-ha/sensor/example/config",
+                    "{\"state_topic\":\"espresense/companion/name:gvh5105_1128/sensors/temperature\",\"origin\":{\"name\":\"ESPresense Companion\"}}", true);
+            if (filter == "espresense/devices/+/+")
+                return client.DeliverAsync("espresense/devices/name:gvh5105_1128/node",
+                    "{\"temp\":0,\"rh\":47,\"batt\":100}", true);
+            return Task.CompletedTask;
+        };
+        await h.Connection.GetClientAsync();
+        Assert.That(received, Has.Count.EqualTo(1));
+        Assert.That(received[0].DeviceId, Is.EqualTo("name:gvh5105_1128"));
+        Assert.That(received[0].Component, Is.EqualTo("sensor"));
+        Assert.That(reading.Single().Retained, Is.True);
+        Assert.That(reading.Single().Payload.Temperature, Is.Zero);
+        Assert.That(h.Connection.ConnectionVersion, Is.EqualTo(1));
+    }
+
 }

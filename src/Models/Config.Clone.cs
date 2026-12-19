@@ -238,6 +238,7 @@ namespace ESPresense.Models
             return new ConfigDevice
             {
                 Name = Name,
+                SensorTimeoutSecs = SensorTimeoutSecs,
                 Id = Id
             };
         }

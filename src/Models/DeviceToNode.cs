@@ -71,6 +71,7 @@ public class DeviceToNode(Device device, Node node)
     {
         if (Device == null) return;
         if (string.IsNullOrEmpty(name)) return;
+        Device.AdvertisedName = name;
         if (Device.Name == name) return;
         Device.Name = name;
         Device.Check = true;
