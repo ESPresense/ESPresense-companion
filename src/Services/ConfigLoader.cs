@@ -158,7 +158,11 @@ public class ConfigLoader : BackgroundService
         Config config = c ?? new Config();
 
         foreach (var device in config.Devices ?? Enumerable.Empty<ConfigDevice>())
+        {
             device.Id ??= device.GetId();
+            if (device.SensorTimeoutSecs <= 0)
+                throw new InvalidOperationException("sensor_timeout_secs must be positive");
+        }
 
         foreach (var node in config.Nodes ?? Enumerable.Empty<ConfigNode>())
             node.Id ??= node.GetId();

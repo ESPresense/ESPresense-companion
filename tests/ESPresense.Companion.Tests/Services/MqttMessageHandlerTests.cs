@@ -168,4 +168,14 @@ public class MqttMessageHandlerTests
 
         Assert.That(seen, Is.EqualTo(new[] { "setting */absorption=2.00", "update_error n=<null>", "status removed n", "telemetry removed n" }));
     }
+    [TestCase("{\"origin\":{\"name\":\"Other bridge\"},\"state_topic\":\"other/state\"}")]
+    [TestCase("{\"origin\":{\"name\":\"ESPresense Companion\"},\"state_topic\":\"espresense/companion/accuracy\"}")]
+    public async Task SensorDiscoveryOutsideBleFieldsIsIgnored(string payload)
+    {
+        var sink = new FakeSink();
+        await new DiscoveryHandler(sink, () => "homeassistant", null).HandleAsync(
+            new DiscoveryRoute("homeassistant/sensor/diagnostic/config", "diagnostic", "sensor"), payload);
+        Assert.That(sink.Discovered, Is.Empty);
+    }
+
 }
