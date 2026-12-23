@@ -43,10 +43,14 @@ minute. It stays downstairs. Carried upstairs, it reads 95% for 5 seconds and mo
 
 Ship only when it beats the current locators, in this order:
 
-1. Simulated homes with known positions: one to three floors, open and closed
-   layouts, 4 to 17 nodes. Lower position error, and fewer floor changes for a
-   device that does not move.
+1. Simulated homes with known positions and the true calibration: one to three
+   floors, open and closed layouts, 4 to 17 nodes. Lower position error, and fewer
+   floor changes for a device that does not move.
 2. Recorded robot surveys with measured positions, constants unchanged.
+
+Step 1 judges the locator without the optimizer. With the true calibration given,
+any error left is the locator's. The optimizer is judged the same way, alone, in
+[optimizer.md](optimizer.md). Run the two together only after each passes alone.
 
 A result that needs a constant changed for one home does not count.
 
