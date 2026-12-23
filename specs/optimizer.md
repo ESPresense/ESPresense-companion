@@ -1,0 +1,32 @@
+# Receiver calibration
+
+The optimizer proposes settings for each receiver and applies a proposal only if it
+scores better than the current settings on readings it was not fitted to.
+
+## Score proposals in dB
+
+Score a calibration by how far measured signal is from predicted signal, in dB: the
+root mean square of `measured RSSI − predicted RSSI` over the held-out readings.
+Lower is better. Do not score the distance error in metres.
+
+The fit already works in dB. Scoring in metres judges it by a different rule:
+
+- The same fault counts far more on a long link. A link reading 3 dB loud is 0.2 m
+  short at 1 m and 2.3 m short at 10 m, so it weighs 100 times more once squared.
+  The longest links, which pass through the most walls, decide the result.
+- Metres reward reading close. Shrinking every range shrinks every error in metres,
+  so a calibration that reads loud can outscore an unbiased one.
+
+Example: a proposal lowers the error on most receivers, from 4.4 to 3.7 dB on one,
+but raises the error in metres from 3.4 to 3.6 m. Scored in metres it is refused.
+Scored in dB it is accepted.
+
+## Acceptance
+
+Ship only when, on simulated homes with known positions, the dB score accepts
+repairs the metre score refuses and devices are located no worse after each
+accepted change. Then repeat on recorded homes, with nothing tuned to one home.
+
+## Out of scope
+
+How proposals are fitted, and which gates a proposal must pass.
