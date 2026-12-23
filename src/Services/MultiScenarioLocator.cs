@@ -1,6 +1,7 @@
 ﻿using ESPresense.Models;
 using ESPresense.Controllers;
 using ESPresense.Events;
+using ESPresense.Locators;
 using MathNet.Spatial.Euclidean;
 
 namespace ESPresense.Services;
@@ -26,6 +27,7 @@ public class MultiScenarioLocator(DeviceTracker dl,
     {
         var config = state.Config;
         var fusion = ScenarioFusion.Update(device, config?.Filtering ?? new ConfigFiltering(), DateTime.UtcNow);
+        device.CloseNode = device.IsAnchored || fusion.Best == null ? null : CloseNode.Find(device, state.Floors.Values);
         var report = DeviceReport.From(device, fusion, config?.Gps);
         var reported = publisher.Reported(device);
         var wasAnchored = reported.BestScenario == DeviceReport.AnchoredScenario;

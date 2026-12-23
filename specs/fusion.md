@@ -58,6 +58,36 @@ node in Entry is the fallback with three readings; a four-reading solve in Livin
 Room selects Living Room immediately. Dropping back to three selects Entry again,
 regardless of which scenario previously had the higher probability.
 
+## A device beside a node
+
+Report a node's room when all of these hold for a device that is not anchored:
+
+- The node hears the device at least 10 dB louder than every other node with a
+  current reading. At least two nodes must hear it.
+- The node's reading puts the device within 2.5 m.
+- Exactly one room contains the node or comes within 10 cm of it.
+
+Otherwise the selected scenario's room stands. Only the room and floor change: the
+position, `best_scenario` and the device filter still come from the scenario.
+
+A position fit weighs range errors in metres, so it can put a device on the wrong
+side of a wall while the node next to it leaves little doubt about the room.
+Example: a watch charges on a nightstand beside the Bedroom node, which hears it at
+-60 dBm. The next node hears -72 dBm. The fit lands 20 cm past the wall, in
+Bathroom. Report Bedroom.
+
+Each condition prevents a wrong answer:
+
+- Loudest is not enough. From inside Bathroom, a node on the shared wall in
+  Bedroom can be the loudest by 6 dB. Keep the scenario's room.
+- With few nodes, one can be 10 dB louder from the next room. The 2.5 m limit
+  leaves those to the fit.
+- A node on the wall between Kitchen and Family cannot tell which side a device is
+  on. One on an outside wall can, because only one room is there.
+
+This does not fill in space between rooms. A device on a landing that no node hears
+10 dB louder than the rest still reports the floor name.
+
 ## Fallback and presence
 
 Use nearest node only when explicitly enabled. Choose the closest current reading
@@ -94,7 +124,8 @@ cold start must not seed the filter with the default origin and pull the first r
 positions toward a point never measured.
 Motion consistency weights eligible confidence before probability smoothing.
 The Kalman measurement noise starts from configuration and increases for implausible
-movement. Reported room and floor come from the selected scenario, while device
+movement. Reported room and floor come from the selected scenario, or from the node the
+device is [beside](#a-device-beside-a-node), while device
 coordinates pass through the device Kalman filter.
 
 Confidence is not measurement covariance. Weighting fixes by their total inaccuracy
@@ -121,6 +152,9 @@ is in Living Room so the published room exposes incorrect selection.
 [ScenarioFusionTests](../tests/ESPresense.Companion.Tests/Services/ScenarioFusionTests.cs)
 checks eligibility, probability initialization, stationary positions, and exclusion
 of unused fallback measurements and movement.
+[CloseNodeTests](../tests/ESPresense.Companion.Tests/Locators/CloseNodeTests.cs)
+checks each condition for a device beside a node, and that the published room
+follows it while the position does not.
 [NearestNodeTests](../tests/ESPresense.Companion.Tests/Locators/NearestNodeTests.cs)
 checks reading timestamps, expiry, and distance rejection.
 [MultiFloorMultilateralizerTests](../tests/ESPresense.Companion.Tests/Locators/MultiFloorMultilateralizerTests.cs)
