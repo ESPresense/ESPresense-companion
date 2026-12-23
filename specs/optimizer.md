@@ -23,9 +23,17 @@ Scored in dB it is accepted.
 
 ## Acceptance
 
-Ship only when, on simulated homes with known positions, the dB score accepts
-repairs the metre score refuses and devices are located no worse after each
-accepted change. Then repeat on recorded homes, with nothing tuned to one home.
+Judge the optimizer without the locator. In simulated homes the true settings are
+known, so the test is whether accepted proposals move each receiver toward its true
+settings, and whether the dB score accepts repairs the metre score refuses.
+
+Do not judge a calibration by where devices are then located. That mixes two
+systems, and a fault in one gets blamed on the other. The shared model in
+[locator.md](locator.md) is what joins them: both use the same equation and both
+measure error in dB.
+
+Only after this and the locator each pass alone, run both together on recorded
+homes, with nothing tuned to one home.
 
 ## Out of scope
 
