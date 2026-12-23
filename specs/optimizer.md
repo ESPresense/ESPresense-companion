@@ -21,11 +21,35 @@ Example: a proposal lowers the error on most receivers, from 4.4 to 3.7 dB on on
 but raises the error in metres from 3.4 to 3.6 m. Scored in metres it is refused.
 Scored in dB it is accepted.
 
+## Leave out what makes the fit worse
+
+Before proposing anything, fit once with every node and anchor, then once more
+without each one. Leave a node or anchor out of the fit when the readings between
+all the others match the model at least 1 dB better without it. Measure that on
+held-out readings, in dB.
+
+One wrong input must not decide the result for the whole home. An anchor whose
+`rssi@1m` is set 8 dB too weak makes the fit shift every receiver to match it. That
+shift either blocks every repair or gets applied to receivers that were right.
+
+- Decide from raw signal, not from current settings or reported distances. A node
+  with a bad setting is repaired, not removed.
+- Leaving something out of the fit does not change its settings. It is fitted again
+  as soon as it stops making the others worse.
+- Say which ones were left out and why, so the user can fix the cause: a wrong
+  position on the map, a wrong `rssi@1m`, or a node inside a cabinet.
+
+Example: five anchors, one set 8 dB too weak. Without it the other links fit 2 dB
+better, so it is left out and a receiver reading 8 dB loud is repaired alone.
+
 ## Acceptance
 
 Judge the optimizer without the locator. In simulated homes the true settings are
-known, so the test is whether accepted proposals move each receiver toward its true
-settings, and whether the dB score accepts repairs the metre score refuses.
+known, so the tests are:
+
+- Accepted proposals move each receiver toward its true settings.
+- The dB score accepts repairs the metre score refuses.
+- A node or anchor made wrong on purpose is left out, and a healthy one never is.
 
 Do not judge a calibration by where devices are then located. That mixes two
 systems, and a fault in one gets blamed on the other. The shared model in
@@ -37,4 +61,5 @@ homes, with nothing tuned to one home.
 
 ## Out of scope
 
-How proposals are fitted, and which gates a proposal must pass.
+How proposals are fitted, which gates a proposal must pass, and which nodes the
+locator uses.
