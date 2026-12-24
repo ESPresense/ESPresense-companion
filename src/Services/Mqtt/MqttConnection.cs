@@ -94,6 +94,16 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
     /// <summary>Back-off between reconnect attempts of the background loop.</summary>
     internal TimeSpan ReconnectDelay { get; init; } = TimeSpan.FromSeconds(30);
 
+    // Subscribing: see specs/mqtt-connection.md.
+    internal TimeSpan RetainedQuietPeriod { get; init; } = TimeSpan.FromMilliseconds(150);
+    internal TimeSpan RetainedMaxWait { get; init; } = TimeSpan.FromSeconds(10);
+    internal TimeSpan SubscribeRetryDelay { get; init; } = TimeSpan.FromSeconds(10);
+    private const int SubscribeAttempts = 3;
+
+    // Retained messages being handled now, and when one was last received or finished (Environment.TickCount64).
+    private int _retainedInProgress;
+    private long _lastRetainedAt;
+
     public event Func<MqttApplicationMessageReceivedEventArgs, Task>? MessageReceived;
 
     public Func<IMqttClient, Task>? BeforeOnline { get; set; }
@@ -253,7 +263,10 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
                 // Observe retained leases and aliases before resetting availability. A standby
                 // instance must not reset fields belonging to the active sensor publisher.
                 foreach (var filter in MqttTopics.Subscriptions(config.DiscoveryTopic))
-                    await mqttClient.SubscribeAsync(filter).ConfigureAwait(false);
+                {
+                    await SubscribeAsync(mqttClient, filter).ConfigureAwait(false);
+                    await WaitForRetainedMessagesAsync(mqttClient).ConfigureAwait(false);
+                }
                 if (readOnlyReason == MqttReadOnly.Reason.None && BeforeOnline != null)
                     await BeforeOnline(mqttClient).ConfigureAwait(false);
                 if (readOnlyReason == MqttReadOnly.Reason.None)
@@ -401,10 +414,77 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
         return mqttClient;
     }
 
-    private Task OnApplicationMessageReceived(MqttApplicationMessageReceivedEventArgs args)
+    /// <summary>Subscribes, trying again when the broker drops the confirmation.</summary>
+    private async Task SubscribeAsync(IMqttClient client, string filter)
     {
-        var handlers = MessageReceived;
-        return handlers == null ? Task.CompletedTask : handlers(args);
+        var attempts = new List<Task>();
+        for (var attempt = 1; attempt <= SubscribeAttempts; attempt++)
+        {
+            // Earlier attempts stay pending rather than being cancelled: MQTTnet drops the connection when a
+            // confirmation arrives that nothing is waiting for.
+            var subscribe = client.SubscribeAsync(filter);
+            _ = subscribe.ContinueWith(t => _ = t.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            attempts.Add(subscribe);
+
+            using var delayCts = new CancellationTokenSource();
+            var completed = await Task.WhenAny(attempts.Append(Task.Delay(SubscribeRetryDelay, delayCts.Token))).ConfigureAwait(false);
+            await delayCts.CancelAsync().ConfigureAwait(false);
+            if (attempts.Contains(completed))
+            {
+                await completed.ConfigureAwait(false);
+                return;
+            }
+
+            _logger.LogWarning("MQTT broker did not confirm the subscription to {Topic} within {Seconds} s (attempt {Attempt} of {Attempts})",
+                LogSanitizer.Strip(filter), SubscribeRetryDelay.TotalSeconds, attempt, SubscribeAttempts);
+        }
+
+        throw new TimeoutException($"MQTT broker never confirmed the subscription to {filter}");
+    }
+
+    /// <summary>
+    /// Waits until the retained messages of the last subscription are handled, so the next one is not dropped
+    /// from a full broker queue.
+    /// </summary>
+    private async Task WaitForRetainedMessagesAsync(IMqttClient client)
+    {
+        var started = Environment.TickCount64;
+        var poll = TimeSpan.FromMilliseconds(Math.Max(1, RetainedQuietPeriod.TotalMilliseconds / 5));
+        while (client.IsConnected)
+        {
+            var now = Environment.TickCount64;
+            if (now - started >= RetainedMaxWait.TotalMilliseconds) return;
+
+            var quietSince = Math.Max(started, Interlocked.Read(ref _lastRetainedAt));
+            if (Volatile.Read(ref _retainedInProgress) == 0 && now - quietSince >= RetainedQuietPeriod.TotalMilliseconds) return;
+
+            await Task.Delay(poll).ConfigureAwait(false);
+        }
+    }
+
+    private async Task OnApplicationMessageReceived(MqttApplicationMessageReceivedEventArgs args)
+    {
+        var retained = args.ApplicationMessage.Retain;
+        if (retained)
+        {
+            Interlocked.Increment(ref _retainedInProgress);
+            Interlocked.Exchange(ref _lastRetainedAt, Environment.TickCount64);
+        }
+
+        try
+        {
+            var handlers = MessageReceived;
+            if (handlers != null) await handlers(args).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (retained)
+            {
+                Interlocked.Exchange(ref _lastRetainedAt, Environment.TickCount64);
+                Interlocked.Decrement(ref _retainedInProgress);
+            }
+        }
     }
 
     /// <summary>The current background reconnect loop, if one is running (for tests).</summary>
