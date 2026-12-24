@@ -95,6 +95,9 @@ public class ConfigLoaderTests
     [TestCase(9.2, 11.3, "Office")]
     [TestCase(10.2, 11.4, "Upstairs Hall")] // Top of the front stairs
     [TestCase(11.6, 11.5)] // Open above the foyer
+    [TestCase(1.4, 8.1, "Toilet Room")] // Either side of the wall inside Master Bathroom
+    [TestCase(1.4, 8.7, "Master Bathroom")]
+    [TestCase(0.15, 8.6, "Master Bathroom")] // The Bathroom node, on the north side of that wall
     public async Task ExampleConfig_UpstairsRoomAssignment(double x, double y, params string[] expected)
     {
         using var loader = new ConfigLoader(_tempDir);
