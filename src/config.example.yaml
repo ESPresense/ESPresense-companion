@@ -278,7 +278,7 @@ floors:
           - [0, 12.3]
           - [3.2, 12.3]
           - [3.2, 8.4]
-      - name: Toilet Room
+      - name: Master Toilet
         points:
           - [0, 7.6]
           - [0, 8.4]
