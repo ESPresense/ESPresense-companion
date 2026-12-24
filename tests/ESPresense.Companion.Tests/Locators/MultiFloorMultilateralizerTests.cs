@@ -229,4 +229,69 @@ public class MultiFloorMultilateralizerTests
         Assert.That(scenario.Floor, Is.EqualTo(upstairs));
         Assert.That(scenario.Room?.Name, Is.EqualTo("Bedroom"));
     }
+
+    private Scenario LocateFrom(Point3D truth, Point3D[] receivers, double[]? loss, params Floor[] floors)
+    {
+        var device = new Device("test-device", null, TimeSpan.FromSeconds(30));
+        foreach (var (at, i) in receivers.Select((p, i) => (p, i)))
+        {
+            var node = CreateTestNode($"r{i}", null, at, floors);
+            device.Nodes[node.Id] = new DeviceToNode(device, node) { Distance = truth.DistanceTo(at) * (loss?[i] ?? 1), LastHit = DateTime.UtcNow };
+        }
+        var scenario = new Scenario(_configLoader.Config, new MultiFloorMultilateralizer(device, _state), "MultiFloor");
+        Assert.That(scenario.Locate(), Is.True);
+        return scenario;
+    }
+
+    // Walls and the floor make every range read long, and the free altitude solve answers with z = 3.6.
+    [Test]
+    public void Locate_RangesThroughTheFloor_PublishesTheRightFloorRoomAndAltitude()
+    {
+        var (ground, upstairs) = CreateTwoFloors();
+        Point3D[] receivers = [new(0, 0, 0.5), new(4, 0, 0.4), new(4, 4, 0.5), new(0, 4, 0.4), new(1, 2, 3.5), new(3, 3, 3.5)];
+
+        var scenario = LocateFrom(new Point3D(2, 2, 0.8), receivers, [1.4, 1.5, 1.5, 1.6, 1.8, 1.8], ground, upstairs);
+
+        Assert.That(scenario.Floor, Is.SameAs(ground));
+        Assert.That(scenario.Room?.Name, Is.EqualTo("Kitchen"));
+        Assert.That(scenario.Location.Z, Is.InRange(0, 3));
+    }
+
+    [Test]
+    public void Locate_FloorsAtTheSameHeight_UseTheRoomOnEitherPlan()
+    {
+        var west = CreateTestFloor("a-west", new[] { 0.0, 0, 0 }, new[] { 10.0, 10, 3 }, CreateRoom("Garage", new[] { new[] { 0.0, 0 }, new[] { 4.0, 0 }, new[] { 4.0, 10 }, new[] { 0.0, 10 } }));
+        var east = CreateTestFloor("b-east", new[] { 0.0, 0, 0 }, new[] { 10.0, 10, 3 }, CreateRoom("Den", new[] { new[] { 4.0, 0 }, new[] { 10.0, 0 }, new[] { 10.0, 10 }, new[] { 4.0, 10 } }));
+        Point3D[] receivers = [new(0, 0, 1), new(10, 0, 1.5), new(10, 10, 1), new(0, 10, 1.5), new(5, 5, 2)];
+
+        foreach (var (x, room, floor) in new[] { (2.0, "Garage", west), (8.0, "Den", east) })
+        {
+            var scenario = LocateFrom(new Point3D(x, 6, 1), receivers, null, west, east);
+            Assert.That(scenario.Room?.Name, Is.EqualTo(room));
+            Assert.That(scenario.Floor, Is.SameAs(floor));
+        }
+    }
+
+    [Test]
+    public void Locate_AfterAFloorChange_AltitudeMatchesThePublishedFloor()
+    {
+        var (ground, upstairs) = CreateTwoFloors();
+        Point3D[] at = [new(0, 0, 0.5), new(4, 0, 1), new(4, 4, 0.5), new(0, 4, 4), new(1, 2, 3.5), new(3, 3, 4)];
+        var nodes = at.Select((p, i) => CreateTestNode($"c{i}", null, p, ground, upstairs)).ToArray();
+        var device = new Device("test-device", null, TimeSpan.FromSeconds(30));
+        var scenario = new Scenario(_configLoader.Config, new MultiFloorMultilateralizer(device, _state), "MultiFloor");
+        void Hear(Point3D truth, DateTime when)
+        {
+            foreach (var n in nodes)
+                device.Nodes[n.Id] = new DeviceToNode(device, n) { Distance = truth.DistanceTo(n.Location) * ((truth.Z > 3) == (n.Location.Z > 3) ? 1 : 1.5), LastHit = when };
+            scenario.Locate();
+        }
+
+        Hear(new Point3D(2, 2, 1), DateTime.UtcNow.AddSeconds(-25));
+        Assert.That(scenario.Floor, Is.SameAs(ground));
+        Hear(new Point3D(2, 2, 4), DateTime.UtcNow);
+
+        Assert.That(scenario.Floor, Is.SameAs(upstairs));
+        Assert.That(upstairs.Contained(scenario.Location.Z), Is.True, $"z = {scenario.Location.Z:F2}");
+    }
 }
