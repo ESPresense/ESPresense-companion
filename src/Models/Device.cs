@@ -98,7 +98,9 @@ public class Device
 
     [STJ.JsonIgnore] public Scenario? BestScenario { get; set; }
     /// <summary>Set while the device is right beside a node; its room replaces the best scenario's.</summary>
-    [STJ.JsonIgnore] public CloseNode? CloseNode { get; set; }
+    [STJ.JsonIgnore] public CloseNode? CloseNode { get; internal set; }
+    /// <summary>The node that is clearly loudest, and since when.</summary>
+    internal (Node Node, DateTime Since)? LeadingNode { get; set; }
     [STJ.JsonIgnore] public IList<Scenario> Scenarios { get; } = new List<Scenario>();
 
     /// <summary>The filtered position before applying the anchor override.</summary>

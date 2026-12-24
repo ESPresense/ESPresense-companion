@@ -27,7 +27,8 @@ public class MultiScenarioLocator(DeviceTracker dl,
     {
         var config = state.Config;
         var fusion = ScenarioFusion.Update(device, config?.Filtering ?? new ConfigFiltering(), DateTime.UtcNow);
-        device.CloseNode = device.IsAnchored || fusion.Best == null ? null : CloseNode.Find(device, state.Floors.Values);
+        if (device.IsAnchored || fusion.Best == null) CloseNode.Clear(device);
+        else CloseNode.Update(device, state.Floors.Values, DateTime.UtcNow);
         var report = DeviceReport.From(device, fusion, config?.Gps);
         var reported = publisher.Reported(device);
         var wasAnchored = reported.BestScenario == DeviceReport.AnchoredScenario;

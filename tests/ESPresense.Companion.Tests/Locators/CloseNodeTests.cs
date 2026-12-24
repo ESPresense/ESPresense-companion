@@ -54,15 +54,29 @@ public class CloseNodeTests
     [TearDown]
     public async Task TearDown() => await _fx.DisposeAsync();
 
-    private void Heard(string node, double rssi, double distance, double secondsAgo = 0) =>
+    private void Heard(string node, double rssi, double? offset = 0, double secondsAgo = 0) =>
         _device.Nodes[node] = new DeviceToNode(_device, _fx.State.Nodes[node])
         {
             Rssi = rssi,
-            Distance = distance,
+            RssiRxOffset = offset,
+            RefRssi = -65,
             LastHit = DateTime.UtcNow.AddSeconds(-secondsAgo)
         };
 
-    private string? Room() => CloseNode.Find(_device, _fx.State.Floors.Values)?.Room.Name;
+    private readonly DateTime _start = DateTime.UtcNow;
+
+    private string? RoomAt(double seconds)
+    {
+        CloseNode.Update(_device, _fx.State.Floors.Values, _start.AddSeconds(seconds));
+        return _device.CloseNode?.Room.Name;
+    }
+
+    private string? SettledRoom()
+    {
+        CloseNode.Clear(_device);
+        RoomAt(0);
+        return RoomAt(5);
+    }
 
     [TestCase("bedroom", "Bedroom")]
     [TestCase("outside_wall", "Family", Description = "only one room is at an outside wall")]
@@ -72,34 +86,77 @@ public class CloseNodeTests
     [TestCase("unplaced", null)]
     public void TheNodesPlaceDecidesTheRoom(string node, string? expected)
     {
-        Heard(node, -60, 0.4);
-        Heard("bathroom", -72, 1.5);
-        Assert.That(Room(), Is.EqualTo(expected));
+        Heard(node, -60);
+        Heard("bathroom", -72);
+        Assert.That(SettledRoom(), Is.EqualTo(expected));
     }
 
-    [TestCase(-70, 0.4, "Bedroom", Description = "exactly 10 dB louder")]
-    [TestCase(-69, 0.4, null, Description = "loudest, but not by enough")]
-    [TestCase(-72, 2.5, "Bedroom")]
-    [TestCase(-72, 2.6, null, Description = "too far away to be beside it")]
-    [TestCase(-72, double.NaN, null)]
-    public void ItMustBeMuchLouderAndClose(double nextRssi, double distance, string? expected)
+    [TestCase(-60, -70, "Bedroom", Description = "exactly 10 dB louder")]
+    [TestCase(-60, -69, null, Description = "loudest, but not by enough")]
+    [TestCase(-75, -90, "Bedroom", Description = "10 dB below its strength at 1 m")]
+    [TestCase(-76, -90, null, Description = "too weak to be beside it")]
+    public void ItMustBeMuchLouderAndStrong(double rssi, double next, string? expected)
     {
-        Heard("bedroom", -60, distance);
-        Heard("bathroom", nextRssi, 1.5);
-        Assert.That(Room(), Is.EqualTo(expected));
+        Heard("bedroom", rssi);
+        Heard("bathroom", next);
+        Assert.That(SettledRoom(), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public void ReceiverOffsetsDoNotDecide()
+    {
+        Heard("bedroom", -58, offset: 12);
+        Heard("bathroom", -70);
+        Assert.That(SettledRoom(), Is.Null, "both nodes received -70 dBm");
+
+        Heard("bedroom", -72, offset: -12);
+        Assert.That(SettledRoom(), Is.EqualTo("Bedroom"), "it received -60 dBm");
+    }
+
+    [Test]
+    public void TheLeadMustLast_AndEndsBelowTheLowerLimit()
+    {
+        Heard("bedroom", -60);
+        Heard("bathroom", -72);
+        Assert.That(RoomAt(0), Is.Null);
+        Assert.That(RoomAt(4), Is.Null);
+
+        Heard("bathroom", -69);
+        Assert.That(RoomAt(4.5), Is.Null);
+        Heard("bathroom", -72);
+        Assert.That(RoomAt(5), Is.Null, "the lead was lost, so the time starts again");
+        Assert.That(RoomAt(9.9), Is.Null);
+        Assert.That(RoomAt(10), Is.EqualTo("Bedroom"));
+
+        Heard("bathroom", -67);
+        Assert.That(RoomAt(11), Is.EqualTo("Bedroom"), "7 dB keeps it");
+        Heard("bathroom", -66);
+        Assert.That(RoomAt(12), Is.Null, "6 dB does not");
+    }
+
+    [Test]
+    public void AnotherNodeTakingTheLeadEndsItAtOnce()
+    {
+        Heard("bedroom", -60);
+        Heard("bathroom", -72);
+        Assert.That(SettledRoom(), Is.EqualTo("Bedroom"));
+
+        Heard("bathroom", -48);
+        Assert.That(RoomAt(6), Is.Null);
+        Assert.That(RoomAt(11), Is.EqualTo("Bathroom"));
     }
 
     [Test]
     public void OnlyCurrentReadingsAreCompared()
     {
-        Heard("bedroom", -60, 0.4);
-        Assert.That(Room(), Is.Null, "one node leaves nothing to compare with");
+        Heard("bedroom", -60);
+        Assert.That(SettledRoom(), Is.Null, "one node leaves nothing to compare with");
 
-        Heard("bathroom", -62, 0.5, secondsAgo: 60);
-        Assert.That(Room(), Is.Null, "an expired reading is not a second node");
+        Heard("bathroom", -62, secondsAgo: 60);
+        Assert.That(SettledRoom(), Is.Null, "an expired reading is not a second node");
 
-        Heard("landing", -80, 6);
-        Assert.That(Room(), Is.EqualTo("Bedroom"), "the expired reading no longer competes");
+        Heard("landing", -80);
+        Assert.That(SettledRoom(), Is.EqualTo("Bedroom"), "the expired reading no longer competes");
     }
 
     [Test]
@@ -119,8 +176,11 @@ public class CloseNodeTests
         var locator = new MultiScenarioLocator(null!, _fx.State, publisher.Object, Mock.Of<IDeviceHistoryWriter>(),
             new GlobalEventDispatcher(), Mock.Of<ILeaseService>(), NullLogger<MultiScenarioLocator>.Instance);
 
-        Heard("bedroom", -60, 0.4);
-        Heard("bathroom", -72, 1.5);
+        Heard("bedroom", -60);
+        Heard("bathroom", -72);
+        await locator.ProcessDevice(_device);
+        Assert.That(reports[^1].State, Is.EqualTo("Bathroom"), "not yet for 5 seconds");
+        _device.LeadingNode = (_fx.State.Nodes["bedroom"], DateTime.UtcNow.AddSeconds(-5));
         await locator.ProcessDevice(_device);
         Assert.That(reports[^1].State, Is.EqualTo("Bedroom"));
         Assert.That(reports[^1].BestScenario, Is.EqualTo("second"));
@@ -128,11 +188,11 @@ public class CloseNodeTests
         Assert.That(_device.Room?.Name, Is.EqualTo("Bedroom"), "the UI shows the published room");
         Assert.That(DeviceExplanation.From(_device).Hints, Has.Some.Contains("much louder than any other node"));
 
-        Heard("bathroom", -66, 1);
+        Heard("bathroom", -66);
         await locator.ProcessDevice(_device);
         Assert.That(reports[^1].State, Is.EqualTo("Bathroom"));
 
-        Heard("bathroom", -72, 1.5);
+        Heard("bathroom", -72);
         _device.SetAnchor(new DeviceAnchor(fit, _fx.State.Floors["second"], bathroom));
         await locator.ProcessDevice(_device);
         Assert.That(reports[^1].State, Is.EqualTo("Bathroom"), "an anchor sets its own room");

@@ -63,12 +63,20 @@ regardless of which scenario previously had the higher probability.
 Report a node's room when all of these hold for a device that is not anchored:
 
 - The node hears the device at least 10 dB louder than every other node with a
-  current reading. At least two nodes must hear it.
-- The node's reading puts the device within 2.5 m.
+  current reading, for 5 seconds. At least two nodes must hear it.
+- The node hears it no more than 10 dB below its strength at 1 m, about 2.5 m away.
 - Exactly one room contains the node or comes within 10 cm of it.
 
-Otherwise the selected scenario's room stands. Only the room and floor change: the
-position, `best_scenario` and the device filter still come from the scenario.
+Keep that room until the lead falls below 7 dB, another node is loudest, or one of
+the other conditions fails. Then return to the selected scenario's room at once.
+Only the room and floor change: the position, `best_scenario` and the device filter
+still come from the scenario.
+
+Compare signals as each node received them, before its receiver offset. The offset
+comes from calibration, and a wrong one must not decide which node a device is beside.
+Example: two nodes on different floors both receive a wallet at -69 dBm, and one has
+an 8 dB offset. With the offset the lead hovers near 10 dB and the room flips every
+few seconds. Without it neither node leads, and the scenario's room stands.
 
 A position fit weighs range errors in metres, so it can put a device on the wrong
 side of a wall while the node next to it leaves little doubt about the room.
@@ -80,8 +88,10 @@ Each condition prevents a wrong answer:
 
 - Loudest is not enough. From inside Bathroom, a node on the shared wall in
   Bedroom can be the loudest by 6 dB. Keep the scenario's room.
-- With few nodes, one can be 10 dB louder from the next room. The 2.5 m limit
+- With few nodes, one can be 10 dB louder from the next room. The strength limit
   leaves those to the fit.
+- A lead that comes and goes is not evidence. The 5 seconds and the lower limit for
+  leaving stop the room from flipping with it.
 - A node on the wall between Kitchen and Family cannot tell which side a device is
   on. One on an outside wall can, because only one room is there.
 
