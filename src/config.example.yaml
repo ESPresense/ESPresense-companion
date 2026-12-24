@@ -274,9 +274,15 @@ floors:
           - [6.3, 10.2]
       - name: Master Bathroom
         points:
-          - [0, 7.6]
+          - [0, 8.4]
           - [0, 12.3]
           - [3.2, 12.3]
+          - [3.2, 8.4]
+      - name: Master Toilet
+        points:
+          - [0, 7.6]
+          - [0, 8.4]
+          - [3.2, 8.4]
           - [3.2, 7.6]
       - name: Master Closet
         points:
