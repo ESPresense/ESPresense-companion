@@ -1,6 +1,7 @@
 using ESPresense.Models;
 using MathNet.Numerics.LinearAlgebra;
 using MathNet.Numerics.Optimization;
+using MathNet.Numerics.Statistics;
 using ESPresense.Extensions;
 
 namespace ESPresense.Optimizers;
@@ -27,11 +28,15 @@ namespace ESPresense.Optimizers;
 /// holds them there (<see cref="Measure.HeldTxRef"/>). That removes the gauge freedom outright, so
 /// with anchors in the data the txRef prior gives up the common shift and only keeps the nodes'
 /// txRefs from straying apart: rxOffset is placed by the anchors, not by where the incumbent sat.
+///
+/// With <c>keepLevel</c> it is the fallback of specs/optimizer.md: each anchor's level is fitted too, with no
+/// reference, so anchors only say how receivers compare, and only receivers that disagree with the rest are proposed.
 /// </summary>
 public class PerNodeAbsorptionRxTx : IOptimizer
 {
     private readonly State _state;
     private readonly ILogger<PerNodeAbsorptionRxTx> _logger;
+    private readonly bool _keepLevel;
 
     /// <summary>
     /// Variance (dB²) of a link's own error, added to its reported RSSI variance in the fit's weights. About 4 dB
@@ -49,13 +54,22 @@ public class PerNodeAbsorptionRxTx : IOptimizer
     /// <summary>Prior weight on txRef: a 2 dB departure from the advertised reference costs as much as a ~1.4 dB residual.</summary>
     private const double TxRefPrior = 0.5;
 
-    public PerNodeAbsorptionRxTx(State state, ILogger<PerNodeAbsorptionRxTx> logger)
+    /// <summary>How far (dB) a receiver must disagree with the rest before the level-kept fit changes it. Link error is about 4 dB.</summary>
+    private const double MinDisagreementDb = 3;
+
+    public PerNodeAbsorptionRxTx(State state, ILogger<PerNodeAbsorptionRxTx> logger, bool keepLevel = false)
     {
         _state = state;
         _logger = logger;
+        _keepLevel = keepLevel;
     }
 
-    public string Name => "Per Node Absorption Rx Tx Adj";
+    public string Name => _keepLevel ? "Per Node Absorption Rx Tx Adj (level kept)" : "Per Node Absorption Rx Tx Adj";
+
+    public bool IsFallback => _keepLevel;
+
+    /// <summary>The level a transmitter is held at, or null when the fit has to find it.</summary>
+    private double? HeldTxRef(Measure m) => _keepLevel ? null : m.HeldTxRef;
 
     public OptimizationResults Optimize(OptimizationSnapshot os, Dictionary<string, NodeSettings> existingSettings)
     {
@@ -70,6 +84,10 @@ public class PerNodeAbsorptionRxTx : IOptimizer
             .Where(t => double.IsFinite(t.logD))
             .ToList();
 
+        var anchorIds = measures.Where(t => t.m.HeldTxRef != null).Select(t => t.m.Tx.Id).ToHashSet();
+        // Without anchors this would repeat the first fit; without node transmitters nothing would hold the level.
+        if (_keepLevel && (anchorIds.Count == 0 || measures.All(t => anchorIds.Contains(t.m.Tx.Id)))) return or;
+
         if (measures.Count < 3)
         {
             _logger.LogWarning("Not enough valid measurements for optimization. Found {Count} measurements, need at least 3. Add more BLE beacons or ESPresense nodes.", measures.Count);
@@ -77,8 +95,8 @@ public class PerNodeAbsorptionRxTx : IOptimizer
         }
 
         var rxIds = measures.Select(t => t.m.Rx.Id).Distinct().ToList();
-        // Only nodes have a txRef to fit; an anchored device's is held at its rssi@1m.
-        var txIds = measures.Where(t => t.m.HeldTxRef == null).Select(t => t.m.Tx.Id).Distinct().ToList();
+        // Only nodes have a txRef to fit; an anchored device's is held at its rssi@1m, unless the level is kept.
+        var txIds = measures.Where(t => HeldTxRef(t.m) == null).Select(t => t.m.Tx.Id).Distinct().ToList();
 
         // Layout: [rxOffset, absorption] per receiver, then txRef per transmitter.
         var rxIndex = rxIds.Select((id, i) => (id, i)).ToDictionary(t => t.id, t => 2 * t.i);
@@ -101,7 +119,9 @@ public class PerNodeAbsorptionRxTx : IOptimizer
         // it then holds only how far each node's txRef strays relative to the others (its departure from
         // its reference, less the mean departure), and a common shift is left to the anchors. Without
         // anchors the full prior is all that places the gauge.
-        bool anchored = measures.Any(t => t.m.HeldTxRef != null);
+        bool anchored = measures.Any(t => HeldTxRef(t.m) != null);
+        // An anchor whose level is being fitted has no reference to be held near.
+        var priorTxIds = _keepLevel ? txIds.Where(id => !anchorIds.Contains(id)).ToList() : txIds;
         double TxPriorCentre(Vector<double> x) => anchored && txIds.Count > 0 ? txIds.Average(id => x[txIndex[id]] - txPriorRef[id]) : 0;
 
         // Inverse-variance weights, normalised to mean 1 so the priors keep their meaning. A link's error is its
@@ -117,7 +137,7 @@ public class PerNodeAbsorptionRxTx : IOptimizer
             var (m, logD) = measures[i];
             double rxOffset = x[rxIndex[m.Rx.Id]];
             double absorption = x[rxIndex[m.Rx.Id] + 1];
-            double txRef = m.HeldTxRef ?? x[txIndex[m.Tx.Id]];
+            double txRef = HeldTxRef(m) ?? x[txIndex[m.Tx.Id]];
             return m.GetAdjustedRssi(rxOffset) - (txRef - 10 * absorption * logD);
         }
 
@@ -134,8 +154,8 @@ public class PerNodeAbsorptionRxTx : IOptimizer
             foreach (var id in rxIds)
                 loss += AbsorptionPrior / rxIds.Count * Math.Pow(x[rxIndex[id] + 1] - midAbsorption, 2);
             var centre = TxPriorCentre(x);
-            foreach (var id in txIds)
-                loss += TxRefPrior / txIds.Count * Math.Pow(x[txIndex[id]] - txPriorRef[id] - centre, 2);
+            foreach (var id in priorTxIds)
+                loss += TxRefPrior / priorTxIds.Count * Math.Pow(x[txIndex[id]] - txPriorRef[id] - centre, 2);
             return loss;
         }
 
@@ -151,14 +171,14 @@ public class PerNodeAbsorptionRxTx : IOptimizer
                 // (GetAdjustedRssi re-bases it), and 0 when it does not and rxOffset cannot be fitted.
                 if (m.RssiRxOffset != null) grad[r] += g;
                 grad[r + 1] += g * 10 * logD;
-                if (m.HeldTxRef == null) grad[txIndex[m.Tx.Id]] -= g;
+                if (HeldTxRef(m) == null) grad[txIndex[m.Tx.Id]] -= g;
             }
             foreach (var id in rxIds)
                 grad[rxIndex[id] + 1] += 2 * AbsorptionPrior / rxIds.Count * (x[rxIndex[id] + 1] - midAbsorption);
             // The centre's own derivative drops out: the departures from it sum to zero.
             var centre = TxPriorCentre(x);
-            foreach (var id in txIds)
-                grad[txIndex[id]] += 2 * TxRefPrior / txIds.Count * (x[txIndex[id]] - txPriorRef[id] - centre);
+            foreach (var id in priorTxIds)
+                grad[txIndex[id]] += 2 * TxRefPrior / priorTxIds.Count * (x[txIndex[id]] - txPriorRef[id] - centre);
             return grad;
         }
 
@@ -169,7 +189,8 @@ public class PerNodeAbsorptionRxTx : IOptimizer
         {
             int r = rxIndex[id];
             existingSettings.TryGetValue(id, out var ns);
-            lower[r] = optimization.RxOffsetRssiMin; upper[r] = optimization.RxOffsetRssiMax;
+            // With the level kept, the limits apply once the level is back; before that they would clip good receivers.
+            (lower[r], upper[r]) = _keepLevel ? (-100, 100) : (optimization.RxOffsetRssiMin, optimization.RxOffsetRssiMax);
             lower[r + 1] = optimization.AbsorptionMin; upper[r + 1] = optimization.AbsorptionMax;
             initial[r] = Math.Clamp(ns?.Calibration?.RxOffsetRssi ?? 0, lower[r], upper[r]);
             initial[r + 1] = Math.Clamp(ns?.Calibration?.Absorption ?? midAbsorption, lower[r + 1], upper[r + 1]);
@@ -177,8 +198,44 @@ public class PerNodeAbsorptionRxTx : IOptimizer
         foreach (var id in txIds)
         {
             int t = txIndex[id];
-            lower[t] = optimization.TxRefRssiMin; upper[t] = optimization.TxRefRssiMax;
+            // The tx_ref limits describe nodes; an anchor can be far quieter.
+            (lower[t], upper[t]) = anchorIds.Contains(id) ? (-127, 20) : (optimization.TxRefRssiMin, optimization.TxRefRssiMax);
             initial[t] = Math.Clamp(txPriorRef[id], lower[t], upper[t]);
+        }
+
+        // How far each receiver's level moves once its group's middle receiver is put back where it was. Receivers are in
+        // one group when they share a transmitter, directly or through others. A lone receiver has nothing to be compared
+        // with, and one whose readings lack their rxOffset cannot be re-based, so neither is returned.
+        Dictionary<string, (double RxOffset, double Moved)> Disagreements(Vector<double> x)
+        {
+            var found = new Dictionary<string, (double, double)>();
+            var links = measures.ToLookup(t => t.m.Rx.Id);
+            var unseen = rxIds.ToHashSet();
+            while (unseen.Count > 0)
+            {
+                var rxs = new HashSet<string>();
+                var txs = new HashSet<string>();
+                var queue = new Queue<string>([unseen.First()]);
+                while (queue.TryDequeue(out var rx))
+                {
+                    if (!unseen.Remove(rx)) continue;
+                    rxs.Add(rx);
+                    foreach (var tx in links[rx].Select(t => t.m.Tx.Id).Where(txs.Add).ToList())
+                        foreach (var t in measures.Where(t => t.m.Tx.Id == tx)) queue.Enqueue(t.m.Rx.Id);
+                }
+
+                rxs.RemoveWhere(id => links[id].Any(t => t.m.RssiRxOffset == null));
+                if (rxs.Count < 2) continue;
+                var moved = rxs.ToDictionary(id => id, id =>
+                {
+                    existingSettings.TryGetValue(id, out var ns);
+                    return x[rxIndex[id]] - (ns?.Calibration?.RxOffsetRssi ?? OptimizationResults.DefaultRxOffsetRssi)
+                        + 10 * (x[rxIndex[id] + 1] - (ns?.Calibration?.Absorption ?? OptimizationResults.DefaultAbsorption)) * links[id].Average(t => t.logD);
+                });
+                var shift = moved.Values.Median();
+                foreach (var id in rxs) found[id] = (x[rxIndex[id]] - shift, moved[id] - shift);
+            }
+            return found;
         }
 
         try
@@ -194,6 +251,18 @@ public class PerNodeAbsorptionRxTx : IOptimizer
             for (int i = 0; i < measures.Count; i++)
                 rms.Add(measures[i].m, Residual(x, i), weights[i]);
 
+            if (_keepLevel)
+            {
+                foreach (var (id, (rxOffset, moved)) in Disagreements(x).Where(d => Math.Abs(d.Value.Moved) >= MinDisagreementDb))
+                {
+                    var n = or.Nodes.GetOrAdd(id);
+                    n.RxOffsetRssi = Math.Clamp(rxOffset, optimization.RxOffsetRssiMin, optimization.RxOffsetRssiMax);
+                    n.Absorption = x[rxIndex[id] + 1];
+                    n.Error = rms.Get(id);
+                }
+                return or;
+            }
+
             foreach (var id in rxIds)
             {
                 var n = or.Nodes.GetOrAdd(id);
@@ -201,7 +270,7 @@ public class PerNodeAbsorptionRxTx : IOptimizer
                 n.Absorption = x[rxIndex[id] + 1];
                 n.Error = rms.Get(id);
             }
-            foreach (var id in txIds)
+            foreach (var id in priorTxIds) // never an anchor: its level is not ours to set
             {
                 var n = or.Nodes.GetOrAdd(id);
                 n.TxRefRssi = x[txIndex[id]];
