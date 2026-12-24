@@ -54,6 +54,12 @@ any error left is the locator's. The optimizer is judged the same way, alone, in
 
 A result that needs a constant changed for one home does not count.
 
+## Test data
+
+Recorded homes are private and are not in this repository. Maintainers keep them on
+the `files` share under `espresense/`. Its README lists each dataset, how it was
+taken, and what is known to be wrong with it.
+
 ## Out of scope
 
 Learning corrections for particular places, and changes to calibration.
