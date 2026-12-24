@@ -27,6 +27,10 @@ public static class RoomHold
         device.OutsideSince = null;
     }
 
+    /// <summary>True once the wait is over, so the change can be reported without another reading.</summary>
+    internal static bool IsDue(Device device, DateTime now) =>
+        device.OutsideSince is { } since && now - since >= LeaveAfter;
+
     public static void Clear(Device device)
     {
         device.Reported = null;

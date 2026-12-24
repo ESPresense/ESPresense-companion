@@ -137,6 +137,26 @@ public class RoomHoldTests
     }
 
     [Test]
+    public void ADeviceThatGoesQuiet_IsQueuedWhenTheWaitEnds()
+    {
+        var tracker = new DeviceTracker(_fx.State, null!, null!, null!, null!);
+        _device.Track = true;
+        _device.LastCalculated = _start.AddSeconds(1);
+        _fx.State.Devices[_device.Id] = _device;
+        At(0, "first", "Kitchen");
+        At(1, "first", "Family");
+
+        tracker.MarkIdleDevices(_start.AddSeconds(10.9));
+        Assert.That(tracker.PendingProcessCount, Is.Zero);
+
+        tracker.MarkIdleDevices(_start.AddSeconds(11));
+        Assert.That(tracker.PendingProcessCount, Is.EqualTo(1));
+
+        Assert.That(At(11, "first", "Family"), Is.EqualTo("Family"));
+        Assert.That(RoomHold.IsDue(_device, _start.AddSeconds(20)), Is.False, "reported, so not queued again");
+    }
+
+    [Test]
     public async Task PublishedState_IsHeld_ButNotWhenAwayOrAnchored()
     {
         var published = new List<string?>();

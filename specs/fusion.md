@@ -121,6 +121,11 @@ The third row is why the time counts from leaving the old room rather than from
 entering the new one. Otherwise flicker between two new rooms, or on a new floor,
 would leave the device in a room it left long ago.
 
+The 10 seconds end on time even if no node hears the device again. Otherwise one that
+goes quiet just after moving would keep its old room until it times out. Example: a
+beacon's last reading puts it in Family, 3 seconds after it left Kitchen. Report Family
+7 seconds later, without waiting for another reading.
+
 Report at once, without the 10 seconds, when:
 
 - the device arrives, or every node stops hearing it
