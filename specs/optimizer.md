@@ -59,6 +59,12 @@ measure error in dB.
 Only after this and the locator each pass alone, run both together on recorded
 homes, with nothing tuned to one home.
 
+## Test data
+
+Recorded homes are private and are not in this repository. Maintainers keep them on
+the `files` share under `espresense/`. Its README lists each dataset, how it was
+taken, and what is known to be wrong with it.
+
 ## Out of scope
 
 How proposals are fitted, which gates a proposal must pass, and which nodes the
