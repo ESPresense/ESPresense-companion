@@ -210,6 +210,18 @@ public class KalmanLocation
     }
 
     /// <summary>
+    /// Moves the estimate's altitude into a range it is known to be in, leaving x and y alone
+    /// </summary>
+    public void ClampAltitude(double low, double high)
+    {
+        if (_kalmanStateEstimate == null || (Location.Z >= low && Location.Z <= high)) return;
+        var z = Math.Clamp(Location.Z, low, high);
+        _kalmanStateEstimate[2, 0] = z;
+        _kalmanStateEstimate[5, 0] = 0;
+        Location = new Point3D(Location.X, Location.Y, z);
+    }
+
+    /// <summary>
     /// Resets the filter with a new location
     /// </summary>
     /// <param name="location">The location to reset to</param>

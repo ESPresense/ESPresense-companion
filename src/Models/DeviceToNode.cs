@@ -11,6 +11,8 @@ public class DeviceToNode(Device device, Node node)
     public double Rssi { get; set; }
     /// <summary>The node's rxOffset when it sent this reading; the firmware publishes rssi = raw + rxOffset.</summary>
     public double? RssiRxOffset { get; set; }
+    /// <summary>Signal before the receiver offset, so calibration cannot decide which node is loudest.</summary>
+    public double Received => Rssi - (RssiRxOffset ?? 0);
     public double? RssiVar { get; set; }
     public double RefRssi { get; set; }
 
@@ -62,6 +64,7 @@ public class DeviceToNode(Device device, Node node)
             LastHit = DateTime.UtcNow;
             Hits++;
         }
+        Node.LastReading = DateTime.UtcNow;
         NewName(payload.Name);
         Device?.ReadingArrived(); // last, so a snapshot taken after reading the version can't miss these fields
         return moved;

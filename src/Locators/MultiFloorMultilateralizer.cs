@@ -19,6 +19,7 @@ public class MultiFloorMultilateralizer : ILocate
     /// <summary>Replaces the configured weighting; tests use it to act between taking the readings and solving.</summary>
     internal IWeighting Weighting { init => _weighting = value; }
     private readonly ILogger _logger;
+    private readonly FloorSelector _floors = new();
 
     /// <param name="logger">Null discards; <see cref="ESPresense.Models.ScenarioFactory"/> passes one from the host.</param>
     public MultiFloorMultilateralizer(Device device, State state, ILogger<MultiFloorMultilateralizer>? logger = null)
@@ -35,6 +36,7 @@ public class MultiFloorMultilateralizer : ILocate
     {
         var confidence = scenario.Confidence;
         double[]? solvedWeights = null;
+        var selected = _floors.Selected;
         var solver = new NelderMeadSimplex(1e-7, 10000);
 
         double Error(IList<double> x, DeviceToNode dn) => (new Point3D(x[0], x[1], x[2]).DistanceTo(dn.Node!.Location)*x[3]) - dn.Distance;
@@ -75,7 +77,11 @@ public class MultiFloorMultilateralizer : ILocate
                     scenario.Scale ?? 1.0
                 });
                 var result = solver.FindMinimum(obj, init);
-                scenario.UpdateLocation(new Point3D(result.MinimizingPoint[0], result.MinimizingPoint[1], result.MinimizingPoint[2]));
+                var since = DateTime.UtcNow - FloorSelector.NodeSilence;
+                selected = _floors.Update(nodes, _state.Floors.Values, _state.Nodes.Values.Where(n => n.HasLocation && n.LastReading >= since));
+                var altitude = Altitudes(selected);
+                var z = altitude is var (low, high) ? Math.Clamp(result.MinimizingPoint[2], low, high) : result.MinimizingPoint[2];
+                scenario.UpdateLocation(new Point3D(result.MinimizingPoint[0], result.MinimizingPoint[1], z), altitude);
                 scenario.Scale = result.MinimizingPoint[3];
                 solvedWeights = weights;
                 scenario.Fixes = pos.Count;
@@ -121,15 +127,26 @@ public class MultiFloorMultilateralizer : ILocate
             : LocatorTrace.Finished(null, nodes, solvedWeights, scenario.Fit, scenario.Scale ?? 1);
 
         if (confidence <= 0) return false;
-        if (Math.Abs(scenario.Location.DistanceTo(scenario.LastLocation)) < 0.1) return false;
 
-        // The solve is unbounded in z, so it can land below the lowest floor or between floors;
-        // fall back to the floor nearest in z so the device still gets a floor (and room) for the map and HA.
-        var floors = SpatialUtils.FindFloorsAt(scenario.Location.Z, _state.Floors.Values);
-        var room = floors.SelectMany(a => a.Rooms.Values).FirstOrDefault(a => a.Polygon?.EnclosesPoint(scenario.Location.ToPoint2D()) ?? false);
-        if (scenario.Room != room) scenario.Room = room;
-        scenario.Floor = room?.Floor ?? floors.FirstOrDefault();
+        // Floors sharing this altitude, such as a split level, cannot be told apart by range; let the room decide.
+        var location = scenario.Location;
+        var floors = _state.Floors.Values.Where(f => f == selected || f.Contained(location.Z)).OrderByDescending(f => f == selected);
+        var room = floors.Select(f => SpatialUtils.FindRoomContaining(location, f)).FirstOrDefault(r => r != null);
+        var floor = room?.Floor ?? selected;
+
+        if (floor == scenario.Floor && scenario.Location.DistanceTo(scenario.LastLocation) < 0.1) return false;
+
+        scenario.Room = room;
+        scenario.Floor = floor;
         _logger.LogDebug("New location {Device} {Room}@{Location}", _device, _device.Room?.Name ?? "Unknown", scenario.Location);
         return true;
+    }
+
+    /// <summary>Altitudes just inside a floor, so a shared boundary doesn't count as both floors.</summary>
+    private static (double Low, double High)? Altitudes(Floor? floor)
+    {
+        if (floor?.Bounds is not { Length: >= 2 } bounds) return null;
+        var inset = Math.Min(0.05, (bounds[1].Z - bounds[0].Z) / 2);
+        return (bounds[0].Z + inset, bounds[1].Z - inset);
     }
 }

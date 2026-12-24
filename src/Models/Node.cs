@@ -68,6 +68,9 @@ public class Node(string id, NodeSourceType sourceType)
 
     public Floor[]? Floors { get; private set; }
 
+    /// <summary>When this node last reported any device.</summary>
+    public DateTime? LastReading { get; internal set; }
+
     public ConcurrentDictionary<string, RxNode> RxNodes { get; } = new(comparer: StringComparer.OrdinalIgnoreCase);
 
     public override string ToString()
