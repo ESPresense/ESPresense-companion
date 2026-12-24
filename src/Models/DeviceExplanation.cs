@@ -126,7 +126,9 @@ public sealed record DeviceExplanation(
 
         if (!device.IsAnchored)
         {
-            if (room.Room == null && room.NearestOtherRoom is { } nearest && best is { Outcome: not LocatorOutcome.NoFix })
+            if (device.CloseNode is { } close)
+                hints.Add($"{close.Node.Name ?? close.Node.Id} hears it much louder than any other node, so it is in {close.Room.Name ?? close.Room.Id}, whatever the position says.");
+            else if (room.Room == null && room.NearestOtherRoom is { } nearest && best is { Outcome: not LocatorOutcome.NoFix })
                 hints.Add($"The position isn't inside any room. The nearest is {nearest.Name} at {room.NearestOtherDistance:F1} m.");
             else if (room.Room is { } current && !room.Inside && best != null)
                 hints.Add($"The position has drifted outside {current.Name}, but the room only updates after a move of 10 cm.");

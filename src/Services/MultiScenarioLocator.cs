@@ -1,6 +1,7 @@
 ﻿using ESPresense.Models;
 using ESPresense.Controllers;
 using ESPresense.Events;
+using ESPresense.Locators;
 using MathNet.Spatial.Euclidean;
 
 namespace ESPresense.Services;
@@ -26,12 +27,15 @@ public class MultiScenarioLocator(DeviceTracker dl,
     {
         var config = state.Config;
         var fusion = ScenarioFusion.Update(device, config?.Filtering ?? new ConfigFiltering(), DateTime.UtcNow);
+        var closeRoom = device.CloseNode?.Room;
+        if (device.IsAnchored || fusion.Best == null) CloseNode.Clear(device);
+        else CloseNode.Update(device, state.Floors.Values, DateTime.UtcNow);
         var report = DeviceReport.From(device, fusion, config?.Gps);
         var reported = publisher.Reported(device);
         var wasAnchored = reported.BestScenario == DeviceReport.AnchoredScenario;
         var locationChanged = device.IsAnchored
             ? !wasAnchored || reported.Location != report.Location || FixChanged(reported.AnchorFix, report.AnchorFix)
-            : wasAnchored || fusion.Moved > 0;
+            : wasAnchored || fusion.Moved > 0 || device.CloseNode?.Room != closeRoom; // rooms on two floors can share a name
         if (!await publisher.PublishAsync(device, report, locationChanged, ct)) return;
 
         globalEventDispatcher.OnDeviceChanged(device, false);
