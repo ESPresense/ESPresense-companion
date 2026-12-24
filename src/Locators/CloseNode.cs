@@ -43,11 +43,11 @@ public sealed record CloseNode(Node Node, Room Room)
 
     private static (CloseNode? Node, double Lead) Find(Device device, IEnumerable<Floor> floors)
     {
-        var loudest = device.CurrentReadings().OrderByDescending(Received).Take(2).ToArray();
+        var loudest = device.CurrentReadings().OrderByDescending(r => r.Received).Take(2).ToArray();
         if (loudest.Length < 2) return default;
 
-        var (first, lead) = (loudest[0], Received(loudest[0]) - Received(loudest[1]));
-        if (!(lead >= LeaveLeadDb) || !(Received(first) >= first.RefRssi - MaxDropDb)) return default;
+        var (first, lead) = (loudest[0], loudest[0].Received - loudest[1].Received);
+        if (!(lead >= LeaveLeadDb) || !(first.Received >= first.RefRssi - MaxDropDb)) return default;
         if (first.Node is not { HasLocation: true } node) return default;
 
         var at = node.Location.ToPoint2D();
@@ -59,9 +59,6 @@ public sealed record CloseNode(Node Node, Room Room)
             .ToArray();
         return rooms.Length == 1 ? (new CloseNode(node, rooms[0]), lead) : default;
     }
-
-    // Before the receiver offset, so calibration cannot decide which node is loudest.
-    private static double Received(DeviceToNode reading) => reading.Rssi - (reading.RssiRxOffset ?? 0);
 
     private static bool Touches(Room room, Point2D at) =>
         room.Polygon is { } polygon &&

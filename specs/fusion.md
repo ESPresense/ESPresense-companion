@@ -55,6 +55,26 @@ when it has no rooms. A beacon parked in a two-storey foyer or great room can lo
 there is no upstairs at that spot. Keep this a penalty, not a ban: many maps are
 unfinished, and a device in an undrawn bedroom must still be able to be upstairs.
 
+Count against a floor whose loudest node receives the device more than 10 dB quieter than
+the loudest node in the house: 0.4 in log score for each dB beyond the 10. Treat a floor whose working nodes
+do not hear the device as receiving it at -95 dBm. The ranges alone cannot do this: they
+say nothing about nodes that do not hear the device, and an extra floor can always claim
+that its slab explains long ranges. Example: a home has one node in the basement, at the
+far end from Family. A watch in Family is heard at -65 dBm on the first floor and not at
+all in the basement. Without this rule, drawing the basement on the map moves the watch
+there.
+
+Leave the first 10 dB out. A node on a walkway in plain view is often the loudest for
+someone on the sofa below, so counting every dB sends that person upstairs. Requiring one
+of a floor's nodes to be among the loudest few fails where one node covers a whole floor:
+someone at its other end is often nearer to several nodes below.
+
+Compare signals as received, before the receiver offset, for the reason given under
+[A device beside a node](#a-device-beside-a-node). A node is working if it reported any
+device in the last five minutes. A floor whose nodes are all silent is judged on ranges
+alone, as is a floor without nodes. Otherwise one unplugged node would make its floor
+much harder to report.
+
 Smooth each floor's log score over ten seconds of reading time. Keep the current floor
 until another leads by 0.25. One bad round should not move a device upstairs, while
 a person who climbs the stairs should be followed within about half a minute. The

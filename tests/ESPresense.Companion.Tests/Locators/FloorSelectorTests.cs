@@ -30,7 +30,7 @@ public class FloorSelectorTests
     }
 
     private static DeviceToNode Reading(Node node, double distance, double seconds) =>
-        new(Device, node) { Distance = Math.Max(0.1, distance), LastHit = Start.AddSeconds(seconds) };
+        new(Device, node) { Distance = Math.Max(0.1, distance), Rssi = -65 - 30 * Math.Log10(Math.Max(0.1, distance)), LastHit = Start.AddSeconds(seconds) };
 
     private static double Gauss(Random r) => Math.Sqrt(-2 * Math.Log(1 - r.NextDouble())) * Math.Cos(2 * Math.PI * r.NextDouble());
 
@@ -74,7 +74,7 @@ public class FloorSelectorTests
                         var loss = 30 * Math.Log10(Math.Max(0.2, distance)) + 6 * Math.Abs(nodes[i].Floor - on) + walls[i] + power + 2 * Gauss(r);
                         heard[i] = Reading(nodes[i].Node, Math.Pow(10, loss / 30), now);
                     }
-                    var selected = selector.Update(heard.OfType<DeviceToNode>().ToArray(), floors);
+                    var selected = selector.Update(heard.OfType<DeviceToNode>().ToArray(), floors, nodes.Select(n => n.Node));
                     if (previous != null && selected != previous) changes++;
                     previous = selected;
                     total++;
@@ -105,7 +105,7 @@ public class FloorSelectorTests
     {
         var (floors, nodes) = TwoFloors();
 
-        var selected = new FloorSelector().Update(Heard(nodes, new Point3D(4, 5, height), 0, scale), floors);
+        var selected = new FloorSelector().Update(Heard(nodes, new Point3D(4, 5, height), 0, scale), floors, nodes);
 
         Assert.That(selected, Is.SameAs(height < 3 ? floors[0] : floors[1]));
     }
@@ -117,13 +117,13 @@ public class FloorSelectorTests
         var selector = new FloorSelector();
         Point3D down = new(4, 5, 1), up = new(4, 5, 4);
         double t = 0;
-        for (; t < 60; t += 2) selector.Update(Heard(nodes, down, t), floors);
+        for (; t < 60; t += 2) selector.Update(Heard(nodes, down, t), floors, nodes);
 
-        Assert.That(selector.Update(Heard(nodes, up, t), floors), Is.SameAs(floors[0]), "one bad round");
-        for (t += 2; t < 90; t += 2) Assert.That(selector.Update(Heard(nodes, down, t), floors), Is.SameAs(floors[0]));
+        Assert.That(selector.Update(Heard(nodes, up, t), floors, nodes), Is.SameAs(floors[0]), "one bad round");
+        for (t += 2; t < 90; t += 2) Assert.That(selector.Update(Heard(nodes, down, t), floors, nodes), Is.SameAs(floors[0]));
 
         var climbed = t;
-        while (selector.Update(Heard(nodes, up, t), floors) != floors[1] && t < climbed + 120) t += 2;
+        while (selector.Update(Heard(nodes, up, t), floors, nodes) != floors[1] && t < climbed + 120) t += 2;
         Assert.That(t - climbed, Is.InRange(1, 30));
     }
 
@@ -132,10 +132,10 @@ public class FloorSelectorTests
     {
         var (floors, nodes) = TwoFloors();
         var selector = new FloorSelector();
-        for (var t = 0; t < 60; t += 2) selector.Update(Heard(nodes, new Point3D(4, 5, 1), t), floors);
+        for (var t = 0; t < 60; t += 2) selector.Update(Heard(nodes, new Point3D(4, 5, 1), t), floors, nodes);
 
         var bad = Heard(nodes, new Point3D(4, 5, 4), 60);
-        for (var i = 0; i < 100; i++) Assert.That(selector.Update(bad, floors), Is.SameAs(floors[0]));
+        for (var i = 0; i < 100; i++) Assert.That(selector.Update(bad, floors, nodes), Is.SameAs(floors[0]));
     }
 
     [Test]
@@ -149,7 +149,7 @@ public class FloorSelectorTests
         var overFoyer = FloorSelector.Misfits(Ambiguous(new Point3D(9, 6, 2.6)), floors);
         Assert.That(overFoyer[0], Is.LessThan(overFoyer[1]));
 
-        Assert.That(new FloorSelector().Update(Heard(nodes, new Point3D(8, 5, 4), 0), floors), Is.SameAs(floors[1]),
+        Assert.That(new FloorSelector().Update(Heard(nodes, new Point3D(8, 5, 4), 0), floors, nodes), Is.SameAs(floors[1]),
             "clear evidence still wins in an undrawn part of the floor");
     }
 
@@ -181,11 +181,42 @@ public class FloorSelectorTests
                 var shadow = inView ? 1 : Math.Exp(Math.Abs(0.4 * Gauss(r)));
                 return Reading(n, power * slab * shadow * n.Location.DistanceTo(device), 0);
             }).ToArray();
-            if (new FloorSelector().Update(readings, floors) != floors[upstairs ? 1 : 0]) wrong++;
+            if (new FloorSelector().Update(readings, floors, nodes) != floors[upstairs ? 1 : 0]) wrong++;
         }
 
         TestContext.Out.WriteLine($"wrong {wrong} of {trials}");
         Assert.That((double)wrong / trials, Is.LessThan(maxWrong));
+    }
+
+    /// <summary>A basement with one node at its far end, drawn without rooms, must not claim a device upstairs of it.</summary>
+    private static (Floor[] Floors, Node[] Nodes) WithBasement()
+    {
+        var floors = new[] { MakeFloor("basement", -2.6, 0, 17, 18), MakeFloor("ground", 0, 3, 17, 18), MakeFloor("upstairs", 3, 6, 17, 18) };
+        Point3D[] at = [new(16, 12, -0.5), new(0.5, 0.5, 0.4), new(8, 1, 0.4), new(9, 7, 1), new(1, 5, 1.5), new(16, 11, 0.4), new(3, 10, 3.4), new(5, 8, 3.4), new(7, 13, 3.6)];
+        return (floors, at.Select((p, i) => MakeNode($"n{i}", p, floors)).ToArray());
+    }
+
+    [Test]
+    public void AFloorWhoseNodesDoNotHearTheDevice_IsNotChosen()
+    {
+        var (floors, nodes) = WithBasement();
+        // Long, slab-like ranges that fit the basement best; the basement node does not hear the device.
+        DeviceToNode[] readings = nodes.Skip(1).Select(n => Reading(n, 1.6 * n.Location.DistanceTo(new Point3D(1, 1.5, -1)), 0)).ToArray();
+
+        Assert.That(new FloorSelector().Update(readings, floors, nodes.Skip(1)), Is.SameAs(floors[0]), "ranges alone, when the basement node is silent");
+        Assert.That(new FloorSelector().Update(readings, floors, nodes), Is.Not.SameAs(floors[0]), "a working basement node should have heard it");
+    }
+
+    [Test]
+    public void BesideTheOnlyNodeOnAFloor_ThatFloorIsChosen_WhateverTheReceiverOffset([Values(-20, 0, 20)] double offset)
+    {
+        var (floors, nodes) = WithBasement();
+        var at = new Point3D(14, 11, -1.5);
+        var readings = nodes.Select(n => Reading(n, n.Location.DistanceTo(at) * (n.Location.Z > 0 ? 1.6 : 1), 0)).ToArray();
+        readings[0].Rssi += offset;
+        readings[0].RssiRxOffset = offset;
+
+        Assert.That(new FloorSelector().Update(readings, floors, nodes), Is.SameAs(floors[0]));
     }
 
     [Test]
@@ -194,9 +225,9 @@ public class FloorSelectorTests
         var (floors, nodes) = TwoFloors();
         var selector = new FloorSelector();
         var readings = Heard(nodes, new Point3D(4, 5, 4), 0);
-        Assert.That(selector.Update(readings, floors), Is.SameAs(floors[1]));
+        Assert.That(selector.Update(readings, floors, nodes), Is.SameAs(floors[1]));
 
-        Assert.That(selector.Update(readings, floors[..1]), Is.SameAs(floors[0]));
-        Assert.That(selector.Update(readings, []), Is.Null);
+        Assert.That(selector.Update(readings, floors[..1], nodes), Is.SameAs(floors[0]));
+        Assert.That(selector.Update(readings, [], nodes), Is.Null);
     }
 }

@@ -15,6 +15,10 @@ internal sealed class FloorSelector
     private const double SwitchLead = 0.25;
     private const double ScoreFloor = 0.02;   // keeps a near-perfect fit from producing unbounded evidence
     private const double MinRange = 0.1;
+    private const double QuietMargin = 10;     // dB a floor's loudest node may be behind the loudest of all
+    private const double QuietPenalty = 0.4;   // log score for each dB beyond that
+    private const double Unheard = -95;       // dBm, about the weakest signal a node reports
+    internal static readonly TimeSpan NodeSilence = TimeSpan.FromMinutes(5);
 
     private readonly Dictionary<Floor, double> _scores = new();
     private DateTime _time;
@@ -24,7 +28,8 @@ internal sealed class FloorSelector
     /// <summary>Height a device is assumed to be carried or placed at on a floor.</summary>
     private static double TypicalHeight(Floor f) => f.Bounds![0].Z + Math.Min(1, (f.Bounds[1].Z - f.Bounds[0].Z) / 2);
 
-    public Floor? Update(DeviceToNode[] readings, IEnumerable<Floor> allFloors)
+    /// <param name="working">Every located node that is reporting, whether or not it hears this device.</param>
+    public Floor? Update(DeviceToNode[] readings, IEnumerable<Floor> allFloors, IEnumerable<Node> working)
     {
         var floors = allFloors.Where(f => f.Bounds is { Length: >= 2 }).OrderBy(f => f.Bounds![0].Z).ThenBy(f => f.Id, StringComparer.Ordinal).ToArray();
         foreach (var gone in _scores.Keys.Except(floors).ToArray()) _scores.Remove(gone);
@@ -35,9 +40,19 @@ internal sealed class FloorSelector
         var blend = 1 - Math.Exp(-Math.Max(0, (time - _time).TotalSeconds) / SmoothingSeconds);
         _time = time;
 
+        var loudest = new Dictionary<Floor, double>();
+        void Hears(Node node, double received)
+        {
+            foreach (var floor in SpatialUtils.FindFloorsAt(node.Location.Z, floors))
+                loudest[floor] = Math.Max(received, loudest.GetValueOrDefault(floor, Unheard));
+        }
+        foreach (var node in working) Hears(node, Unheard);
+        foreach (var reading in readings) Hears(reading.Node!, reading.Received);
+        var top = loudest.Values.Max();
+
         foreach (var (floor, misfit) in floors.Zip(Misfits(readings, floors)))
         {
-            var score = Math.Log(misfit + ScoreFloor);
+            var score = Math.Log(misfit + ScoreFloor) + QuietPenalty * Math.Max(0, top - loudest.GetValueOrDefault(floor, top) - QuietMargin);
             _scores[floor] = _scores.TryGetValue(floor, out var old) ? old + blend * (score - old) : score;
         }
 

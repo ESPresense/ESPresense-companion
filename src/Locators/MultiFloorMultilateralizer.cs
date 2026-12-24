@@ -77,7 +77,8 @@ public class MultiFloorMultilateralizer : ILocate
                     scenario.Scale ?? 1.0
                 });
                 var result = solver.FindMinimum(obj, init);
-                selected = _floors.Update(nodes, _state.Floors.Values);
+                var since = DateTime.UtcNow - FloorSelector.NodeSilence;
+                selected = _floors.Update(nodes, _state.Floors.Values, _state.Nodes.Values.Where(n => n.HasLocation && n.LastReading >= since));
                 var altitude = Altitudes(selected);
                 var z = altitude is var (low, high) ? Math.Clamp(result.MinimizingPoint[2], low, high) : result.MinimizingPoint[2];
                 scenario.UpdateLocation(new Point3D(result.MinimizingPoint[0], result.MinimizingPoint[1], z), altitude);
