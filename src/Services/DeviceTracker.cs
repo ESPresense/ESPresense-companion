@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using ESPresense.Controllers;
 using ESPresense.Events;
+using ESPresense.Locators;
 using ESPresense.Models;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -273,15 +274,16 @@ public class DeviceTracker(State state, IMqttCoordinator mqtt, TelemetryService 
     }
 
     /// <summary>
-    /// Queues every tracked device that has never been located, or was last located more than its timeout ago,
-    /// so it gets re-evaluated (and, if still tracked, re-located) even when no node is reporting it.
+    /// Queues every tracked device that has never been located, was last located more than its timeout ago,
+    /// or has a room change due (<see cref="RoomHold.IsDue"/>), so it gets re-evaluated (and, if still tracked, re-located) even when no node is reporting it.
     /// </summary>
     internal void MarkIdleDevices(DateTime now)
     {
         foreach (var device in state.Devices.Values)
         {
             if (device.Track
-                && (device.LastCalculated is null || now - device.LastCalculated.Value > device.Timeout))
+                && (device.LastCalculated is null || now - device.LastCalculated.Value > device.Timeout
+                    || RoomHold.IsDue(device, now)))
             {
                 _toProcess.Mark(device.Id);
             }

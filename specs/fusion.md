@@ -53,10 +53,87 @@ For a device configured with only `multi_floor` and `nearest_node`:
 | One to three | Eligible nearest node; otherwise last-known placement | Presence is known, but the 3D position is underconstrained. |
 | Four or more with a positive-confidence position | Multi-floor position | An available position takes priority over a node's coarse estimate. |
 
-Handoff in both directions takes effect in the same fusion pass. For example, a
+Handoff in both directions takes effect in the same fusion pass, although a change of
+room is [reported later](#changing-rooms). For example, a
 node in Entry is the fallback with three readings; a four-reading solve in Living
-Room selects Living Room immediately. Dropping back to three selects Entry again,
+Room selects the Living Room position immediately. Dropping back to three selects Entry again,
 regardless of which scenario previously had the higher probability.
+
+## A device beside a node
+
+Report a node's room when all of these hold for a device that is not anchored:
+
+- The node hears the device at least 10 dB louder than every other node with a
+  current reading, for 5 seconds. At least two nodes must hear it.
+- The node hears it no more than 10 dB below its strength at 1 m, about 2.5 m away.
+- Exactly one room contains the node or comes within 10 cm of it.
+
+Keep that room until the lead falls below 7 dB, another node is loudest, or one of
+the other conditions fails. Then the room follows the selected scenario again, as
+described in [Changing rooms](#changing-rooms).
+Only the room and floor change: the position, `best_scenario` and the device filter
+still come from the scenario.
+
+Compare signals as each node received them, before its receiver offset. The offset
+comes from calibration, and a wrong one must not decide which node a device is beside.
+Example: two nodes on different floors both receive a wallet at -69 dBm, and one has
+an 8 dB offset. With the offset the lead hovers near 10 dB and the room flips every
+few seconds. Without it neither node leads, and the scenario's room stands.
+
+A position fit weighs range errors in metres, so it can put a device on the wrong
+side of a wall while the node next to it leaves little doubt about the room.
+Example: a watch charges on a nightstand beside the Bedroom node, which hears it at
+-60 dBm. The next node hears -72 dBm. The fit lands 20 cm past the wall, in
+Bathroom. Report Bedroom.
+
+Each condition prevents a wrong answer:
+
+- Loudest is not enough. From inside Bathroom, a node on the shared wall in
+  Bedroom can be the loudest by 6 dB. Keep the scenario's room.
+- With few nodes, one can be 10 dB louder from the next room. The strength limit
+  leaves those to the fit.
+- A lead that comes and goes is not evidence. The 5 seconds and the lower limit for
+  leaving stop the room from flipping with it.
+- A node on the wall between Kitchen and Family cannot tell which side a device is
+  on. One on an outside wall can, because only one room is there.
+
+This does not fill in space between rooms. A device on a landing that no node hears
+10 dB louder than the rest still reports the floor name.
+
+## Changing rooms
+
+Keep reporting a room until the device has been out of it for 10 seconds in a row.
+Then report wherever it is at that moment. A device seen back in the room starts the
+10 seconds again. The floor name reported between rooms is held the same way.
+
+A position estimate wanders by a metre or two while the device lies still, so near a
+wall it crosses into the next room and back many times an hour. An automation cannot
+tell those crossings from someone walking through.
+
+| Where the position is | Reported |
+| --- | --- |
+| Den, 6 s in Garage, Den | Den throughout |
+| Kitchen, then Family and staying | Family, 10 s after leaving Kitchen |
+| Kitchen, then 4 s Hall, 4 s Family, 4 s Hall | Hall, 10 s after leaving Kitchen |
+| Bedroom, then the open landing upstairs | `Second Floor`, 10 s after leaving Bedroom |
+
+The third row is why the time counts from leaving the old room rather than from
+entering the new one. Otherwise flicker between two new rooms, or on a new floor,
+would leave the device in a room it left long ago.
+
+The 10 seconds end on time even if no node hears the device again. Otherwise one that
+goes quiet just after moving would keep its old room until it times out. Example: a
+beacon's last reading puts it in Family, 3 seconds after it left Kitchen. Report Family
+7 seconds later, without waiting for another reading.
+
+Report at once, without the 10 seconds, when:
+
+- the device arrives, or every node stops hearing it
+- it is anchored or its anchor is removed
+- it is [beside a node](#a-device-beside-a-node), which already took 5 seconds to establish
+
+The cost is that every ordinary room change is reported 10 seconds late. Coordinates
+are not held, so the map still moves at once.
 
 ## Fallback and presence
 
@@ -94,7 +171,9 @@ cold start must not seed the filter with the default origin and pull the first r
 positions toward a point never measured.
 Motion consistency weights eligible confidence before probability smoothing.
 The Kalman measurement noise starts from configuration and increases for implausible
-movement. Reported room and floor come from the selected scenario, while device
+movement. Reported room and floor come from the selected scenario after the
+[hold](#changing-rooms), or from the node the
+device is [beside](#a-device-beside-a-node), while device
 coordinates pass through the device Kalman filter.
 
 Confidence is not measurement covariance. Weighting fixes by their total inaccuracy
@@ -121,6 +200,9 @@ is in Living Room so the published room exposes incorrect selection.
 [ScenarioFusionTests](../tests/ESPresense.Companion.Tests/Services/ScenarioFusionTests.cs)
 checks eligibility, probability initialization, stationary positions, and exclusion
 of unused fallback measurements and movement.
+[CloseNodeTests](../tests/ESPresense.Companion.Tests/Locators/CloseNodeTests.cs)
+checks each condition for a device beside a node, and that the published room
+follows it while the position does not.
 [NearestNodeTests](../tests/ESPresense.Companion.Tests/Locators/NearestNodeTests.cs)
 checks reading timestamps, expiry, and distance rejection.
 [MultiFloorMultilateralizerTests](../tests/ESPresense.Companion.Tests/Locators/MultiFloorMultilateralizerTests.cs)
