@@ -456,8 +456,10 @@ internal sealed class MqttConnection : IMqttConnection, IDisposable
             var now = Environment.TickCount64;
             if (now - started >= RetainedMaxWait.TotalMilliseconds) return;
 
+            // Count first: a message handled between the two reads then shows up in the timestamp.
+            var handling = Volatile.Read(ref _retainedInProgress) != 0;
             var quietSince = Math.Max(started, Interlocked.Read(ref _lastRetainedAt));
-            if (Volatile.Read(ref _retainedInProgress) == 0 && now - quietSince >= RetainedQuietPeriod.TotalMilliseconds) return;
+            if (!handling && now - quietSince >= RetainedQuietPeriod.TotalMilliseconds) return;
 
             await Task.Delay(poll).ConfigureAwait(false);
         }
