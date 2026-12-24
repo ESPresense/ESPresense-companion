@@ -120,7 +120,8 @@ public class Scenario(Config? config, ILocate locator, string? name)
             throw new ReadingsSupersededException();
     }
 
-    public void UpdateLocation(Point3D newLocation)
+    /// <param name="altitude">Range the filtered altitude must stay in, when the floor is already known.</param>
+    public void UpdateLocation(Point3D newLocation, (double Low, double High)? altitude = null)
     {
         HasPosition = true;
         LastHit = DateTime.UtcNow;
@@ -129,6 +130,7 @@ public class Scenario(Config? config, ILocate locator, string? name)
 
         // Use the KalmanLocation to get a filtered position
         _kalmanLocation.Update(newLocation);
+        if (altitude is var (low, high)) _kalmanLocation.ClampAltitude(low, high);
     }
 
     public void ResetLocation(Point3D newLocation)
