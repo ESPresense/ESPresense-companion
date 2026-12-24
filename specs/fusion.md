@@ -111,7 +111,7 @@ stairs belongs to Upstairs Hall. Leave the open space above the foyer
 unassigned so a position there does not put a device on the walkway.
 
 Draw a small room inside another as its own room, and shorten the outer room to the
-wall between them. Outlines must not overlap, or the first one listed wins. In the
+wall between them. If outlines overlap, either room may be reported. In the
 example, the Toilet Room is the strip of Master Bathroom behind the wall at y = 8.4.
 
 ## Verification
