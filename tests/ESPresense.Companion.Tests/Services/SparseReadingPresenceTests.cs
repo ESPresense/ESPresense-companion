@@ -164,14 +164,14 @@ public class SparseReadingPresenceTests
         var primary = h.Device.Scenarios.Single(s => !s.IsNearestNode);
         var nearest = h.Device.Scenarios.Single(s => s.IsNearestNode);
 
-        await h.Locate();
+        await h.LocateUnheld();
         Assert.That(h.Device.BestScenario, Is.SameAs(nearest), "cold start can use the explicit fallback");
         Assert.That(h.Reported, Is.EqualTo("Entry"));
 
         nearest.Probability = 1;
         primary.Probability = 0;
         await h.HeardByAllFour();
-        await h.Locate();
+        await h.LocateUnheld();
         Assert.That(h.Device.BestScenario, Is.SameAs(primary), "a recovered solve immediately displaces fallback");
         Assert.That(h.Reported, Is.EqualTo("Living Room"));
         Assert.That(nearest.WeightedConfidence, Is.Zero, "fallback cannot influence fusion while a position exists");
@@ -180,7 +180,7 @@ public class SparseReadingPresenceTests
         nearest.Probability = 0;
         h.ExpireReadings();
         await h.Heard("node1", 2.83);
-        await h.Locate();
+        await h.LocateUnheld();
         Assert.That(primary.Confidence, Is.Zero);
         Assert.That(primary.Room?.Name, Is.EqualTo("Living Room"));
         Assert.That(h.Device.BestScenario, Is.SameAs(nearest), "fallback immediately displaces a retained room");
@@ -188,12 +188,12 @@ public class SparseReadingPresenceTests
         Assert.That(primary.WeightedConfidence, Is.Zero);
 
         await h.HeardByAllFour();
-        await h.Locate();
+        await h.LocateUnheld();
         Assert.That(h.Device.BestScenario, Is.SameAs(primary));
         Assert.That(h.Reported, Is.EqualTo("Living Room"));
 
         h.ExpireReadings();
-        await h.Locate();
+        await h.LocateUnheld();
         Assert.That(h.Reported, Is.EqualTo(DeviceReport.NotHome));
         Assert.That(h.Device.BestScenario, Is.Null, "neither locator can extend expired readings");
     }
@@ -207,7 +207,7 @@ public class SparseReadingPresenceTests
         foreach (var (id, distance) in new[] { ("node1", 2.83), ("node2", 6.32), ("node3", 6.32) })
         {
             await h.Heard(id, distance);
-            await h.Locate();
+            await h.LocateUnheld();
             var primary = h.Device.Scenarios.Single(s => !s.IsNearestNode);
             Assert.That(primary.Fixes, Is.EqualTo(++count));
             Assert.That(primary.Confidence, Is.Zero, $"{count} readings cannot resolve the 3D position");
@@ -217,7 +217,7 @@ public class SparseReadingPresenceTests
         }
 
         await h.Heard("node4", 8.62);
-        await h.Locate();
+        await h.LocateUnheld();
         var solved = h.Device.BestScenario!;
         Assert.That(solved.IsNearestNode, Is.False);
         Assert.That(solved.Fixes, Is.EqualTo(4));
@@ -226,7 +226,7 @@ public class SparseReadingPresenceTests
         var position = solved.Location;
 
         h.Device.Nodes["node4"].LastHit = DateTime.UtcNow.AddMinutes(-1);
-        await h.Locate();
+        await h.LocateUnheld();
         Assert.That(solved.Fixes, Is.EqualTo(3));
         Assert.That(solved.Confidence, Is.Zero);
         Assert.That(solved.Location, Is.EqualTo(position), "dropping to three readings must not produce a new solve");
@@ -283,6 +283,13 @@ public class SparseReadingPresenceTests
         }
 
         public string? Reported => _publisher.Reported(Device).State;
+
+        /// <summary>Locates without holding the previous room, to see the selected scenario's room at once.</summary>
+        public Task LocateUnheld()
+        {
+            ESPresense.Locators.RoomHold.Clear(Device);
+            return Locate();
+        }
 
         public Task Locate() => _locator.ProcessDevice(Device);
 

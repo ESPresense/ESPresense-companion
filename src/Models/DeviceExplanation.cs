@@ -128,6 +128,8 @@ public sealed record DeviceExplanation(
         {
             if (device.CloseNode is { } close)
                 hints.Add($"{close.Node.Name ?? close.Node.Id} hears it much louder than any other node, so it is in {close.Room.Name ?? close.Room.Id}, whatever the position says.");
+            else if (device.OutsideSince != null && best != null)
+                hints.Add($"The position has left {room.Room?.Name ?? device.Floor?.Name}. The report follows once it has stayed out for {RoomHold.LeaveAfter.TotalSeconds:F0} seconds.");
             else if (room.Room == null && room.NearestOtherRoom is { } nearest && best is { Outcome: not LocatorOutcome.NoFix })
                 hints.Add($"The position isn't inside any room. The nearest is {nearest.Name} at {room.NearestOtherDistance:F1} m.");
             else if (room.Room is { } current && !room.Inside && best != null)

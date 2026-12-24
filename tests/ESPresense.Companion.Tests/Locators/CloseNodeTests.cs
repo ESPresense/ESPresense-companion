@@ -194,6 +194,11 @@ public class CloseNodeTests
 
         Heard("bathroom", -66);
         await locator.ProcessDevice(_device);
+        Assert.That(_device.CloseNode, Is.Null);
+        Assert.That(reports[^1].State, Is.EqualTo("Bedroom"), "held like any other room change");
+        Assert.That(DeviceExplanation.From(_device).Hints, Has.Some.Contains("has left Bedroom"));
+        _device.OutsideSince = DateTime.UtcNow.AddSeconds(-10);
+        await locator.ProcessDevice(_device);
         Assert.That(reports[^1].State, Is.EqualTo("Bathroom"));
 
         Heard("bathroom", -72);

@@ -53,9 +53,10 @@ For a device configured with only `multi_floor` and `nearest_node`:
 | One to three | Eligible nearest node; otherwise last-known placement | Presence is known, but the 3D position is underconstrained. |
 | Four or more with a positive-confidence position | Multi-floor position | An available position takes priority over a node's coarse estimate. |
 
-Handoff in both directions takes effect in the same fusion pass. For example, a
+Handoff in both directions takes effect in the same fusion pass, although a change of
+room is [reported later](#changing-rooms). For example, a
 node in Entry is the fallback with three readings; a four-reading solve in Living
-Room selects Living Room immediately. Dropping back to three selects Entry again,
+Room selects the Living Room position immediately. Dropping back to three selects Entry again,
 regardless of which scenario previously had the higher probability.
 
 ## A device beside a node
@@ -68,7 +69,8 @@ Report a node's room when all of these hold for a device that is not anchored:
 - Exactly one room contains the node or comes within 10 cm of it.
 
 Keep that room until the lead falls below 7 dB, another node is loudest, or one of
-the other conditions fails. Then return to the selected scenario's room at once.
+the other conditions fails. Then the room follows the selected scenario again, as
+described in [Changing rooms](#changing-rooms).
 Only the room and floor change: the position, `best_scenario` and the device filter
 still come from the scenario.
 
@@ -97,6 +99,36 @@ Each condition prevents a wrong answer:
 
 This does not fill in space between rooms. A device on a landing that no node hears
 10 dB louder than the rest still reports the floor name.
+
+## Changing rooms
+
+Keep reporting a room until the device has been out of it for 10 seconds in a row.
+Then report wherever it is at that moment. A device seen back in the room starts the
+10 seconds again. The floor name reported between rooms is held the same way.
+
+A position estimate wanders by a metre or two while the device lies still, so near a
+wall it crosses into the next room and back many times an hour. An automation cannot
+tell those crossings from someone walking through.
+
+| Where the position is | Reported |
+| --- | --- |
+| Den, 6 s in Garage, Den | Den throughout |
+| Kitchen, then Family and staying | Family, 10 s after leaving Kitchen |
+| Kitchen, then 4 s Hall, 4 s Family, 4 s Hall | Hall, 10 s after leaving Kitchen |
+| Bedroom, then the open landing upstairs | `Second Floor`, 10 s after leaving Bedroom |
+
+The third row is why the time counts from leaving the old room rather than from
+entering the new one. Otherwise flicker between two new rooms, or on a new floor,
+would leave the device in a room it left long ago.
+
+Report at once, without the 10 seconds, when:
+
+- the device arrives, or every node stops hearing it
+- it is anchored or its anchor is removed
+- it is [beside a node](#a-device-beside-a-node), which already took 5 seconds to establish
+
+The cost is that every ordinary room change is reported 10 seconds late. Coordinates
+are not held, so the map still moves at once.
 
 ## Fallback and presence
 
@@ -134,7 +166,8 @@ cold start must not seed the filter with the default origin and pull the first r
 positions toward a point never measured.
 Motion consistency weights eligible confidence before probability smoothing.
 The Kalman measurement noise starts from configuration and increases for implausible
-movement. Reported room and floor come from the selected scenario, or from the node the
+movement. Reported room and floor come from the selected scenario after the
+[hold](#changing-rooms), or from the node the
 device is [beside](#a-device-beside-a-node), while device
 coordinates pass through the device Kalman filter.
 

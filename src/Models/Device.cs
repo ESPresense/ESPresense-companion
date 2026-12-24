@@ -68,10 +68,10 @@ public class Device
     public DeviceToNode[] CurrentReadings() => Nodes.Values.Select(n => n.Snapshot()).Where(n => n.Current).ToArray();
 
     [STJ.JsonConverter(typeof(RoomConverter))]
-    public Room? Room => Anchor is { } anchor ? anchor.Room : CloseNode?.Room ?? BestScenario?.Room;
+    public Room? Room => Anchor is { } anchor ? anchor.Room : Reported is { } place ? place.Room : BestScenario?.Room;
 
     [STJ.JsonConverter(typeof(FloorConverter))]
-    public Floor? Floor => Anchor is { } anchor ? anchor.Floor : CloseNode?.Room.Floor ?? BestScenario?.Floor;
+    public Floor? Floor => Anchor is { } anchor ? anchor.Floor : Reported is { } place ? place.Floor : BestScenario?.Floor;
 
     public int? Confidence => IsAnchored ? 100 : BestScenario?.Confidence;
 
@@ -99,6 +99,10 @@ public class Device
     [STJ.JsonIgnore] public Scenario? BestScenario { get; set; }
     /// <summary>Set while the device is right beside a node; its room replaces the best scenario's.</summary>
     [STJ.JsonIgnore] public CloseNode? CloseNode { get; internal set; }
+    /// <summary>The reported room and floor, held while the device flickers out of them; null when away or anchored.</summary>
+    [STJ.JsonIgnore] public ReportedPlace? Reported { get; internal set; }
+    /// <summary>Since when the device has been out of <see cref="Reported"/> without coming back.</summary>
+    internal DateTime? OutsideSince { get; set; }
     /// <summary>The node that is clearly loudest, and since when.</summary>
     internal (Node Node, DateTime Since)? LeadingNode { get; set; }
     [STJ.JsonIgnore] public IList<Scenario> Scenarios { get; } = new List<Scenario>();
