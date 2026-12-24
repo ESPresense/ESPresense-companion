@@ -109,6 +109,16 @@ public class ConfigLoaderTests
     }
 
     [Test]
+    public async Task FloorPlansPublishByDefaultUnlessDisabledPerFloor()
+    {
+        await File.WriteAllTextAsync(_configPath, ValidYaml + "floors:\n  - id: first\n  - id: second\n    publish: false\n");
+        using var loader = new ConfigLoader(_tempDir);
+        await loader.LoadAsync();
+
+        Assert.That(loader.Config!.Floors.Select(floor => floor.Clone().Publish), Is.EqualTo(new[] { true, false }));
+    }
+
+    [Test]
     public async Task StartAsync_LoadsConfigBeforeReturning()
     {
         await File.WriteAllTextAsync(_configPath, ValidYaml);

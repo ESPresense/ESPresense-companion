@@ -41,6 +41,28 @@ a metal enclosure, say); it stays anchored. Turning a node or device back on col
 rather than restoring the old ones. The calibration matrix still shows the excluded links, marked ⊘;
 the summary metrics count only the rest.
 
+## MQTT floor-plan images
+
+By default, Companion publishes floor plans for MQTT clients such as
+[Surveyor](https://github.com/ESPresense/surveyor). Anyone with read access
+to these topics can see the layout and room names. Each floor is retained at
+`espresense/map/floor/<floor-id>`. The floor ID is percent-encoded
+as a single MQTT topic segment. Subscribe to `espresense/map/floor/+` for
+all floors. Each payload is a standalone SVG that can be saved as an
+`.svg` file directly.
+
+The SVG root carries the floor name in `data-name`, metric bounds in
+`data-min-x`, `data-min-y`, `data-max-x`, and `data-max-y`, and axis directions
+in `data-flip-x` and `data-flip-y`. Room polygons carry `data-room` (ID) and
+`data-name` so clients can position device reports on the right floor.
+
+Companion republishes only changed images. Set `publish: false` on a floor
+in the `floors:` list in `config.yaml` to clear its retained image while
+keeping the floor visible in Companion.
+Companion uses its broker read access to `espresense/map/floor/+`
+to discover stale floor topics on startup. A read-only instance leaves the
+retained maps alone. Device estimates continue on their existing topics.
+
 ## Measuring anchor accuracy over MQTT
 
 For a tracked anchor, `espresense/companion/{id}/attributes` includes `error` in metres.
