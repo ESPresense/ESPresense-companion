@@ -168,10 +168,11 @@ public class CloseNodeTests
         _device.KalmanFilter.Reset(fit);
 
         var reports = new List<DeviceReport>();
+        var changes = new List<bool>();
         var publisher = new Mock<IDeviceStatePublisher>();
         publisher.Setup(p => p.Reported(_device)).Returns(new ReportedDeviceState());
         publisher.Setup(p => p.PublishAsync(_device, It.IsAny<DeviceReport>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
-            .Callback((Device _, DeviceReport r, bool _, CancellationToken _) => reports.Add(r))
+            .Callback((Device _, DeviceReport r, bool changed, CancellationToken _) => { reports.Add(r); changes.Add(changed); })
             .ReturnsAsync(true);
         var locator = new MultiScenarioLocator(null!, _fx.State, publisher.Object, Mock.Of<IDeviceHistoryWriter>(),
             new GlobalEventDispatcher(), Mock.Of<ILeaseService>(), NullLogger<MultiScenarioLocator>.Instance);
@@ -183,6 +184,9 @@ public class CloseNodeTests
         _device.LeadingNode = (_fx.State.Nodes["bedroom"], DateTime.UtcNow.AddSeconds(-5));
         await locator.ProcessDevice(_device);
         Assert.That(reports[^1].State, Is.EqualTo("Bedroom"));
+        Assert.That(changes[^1], Is.True, "announced even if the other floor's room has the same name");
+        await locator.ProcessDevice(_device);
+        Assert.That(changes[^1], Is.False, "announced once");
         Assert.That(reports[^1].BestScenario, Is.EqualTo("second"));
         Assert.That(reports[^1].Location!.Value.X, Is.EqualTo(4.8).Within(0.01), "the position stays with the fit");
         Assert.That(_device.Room?.Name, Is.EqualTo("Bedroom"), "the UI shows the published room");
@@ -201,13 +205,15 @@ public class CloseNodeTests
 
     private sealed class FixedAt(Point3D location, Room room) : ILocate
     {
+        private bool _located;
+
         public bool Locate(Scenario scenario)
         {
             scenario.ResetLocation(location);
             scenario.Confidence = 80;
             scenario.Room = room;
             scenario.Floor = room.Floor;
-            return true;
+            return !_located && (_located = true); // moved only the first time
         }
     }
 }
