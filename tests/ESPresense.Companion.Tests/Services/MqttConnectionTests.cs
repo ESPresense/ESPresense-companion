@@ -32,9 +32,15 @@ public class MqttConnectionTests
         public Action<FakeMqttClient>? Configure;
         public readonly MqttConnection Connection;
 
-        public Harness(TimeSpan? reconnectDelay = null)
+        public Harness(TimeSpan? reconnectDelay = null, TimeSpan? quiet = null, TimeSpan? maxWait = null, TimeSpan? subscribeRetry = null)
         {
-            Connection = new MqttConnection(GetConfig, CreateClient, Logger) { ReconnectDelay = reconnectDelay ?? TimeSpan.FromMilliseconds(20) };
+            Connection = new MqttConnection(GetConfig, CreateClient, Logger)
+            {
+                ReconnectDelay = reconnectDelay ?? TimeSpan.FromMilliseconds(20),
+                RetainedQuietPeriod = quiet ?? TimeSpan.Zero,
+                RetainedMaxWait = maxWait ?? TimeSpan.FromSeconds(10),
+                SubscribeRetryDelay = subscribeRetry ?? TimeSpan.FromSeconds(10),
+            };
         }
 
         private async Task<(ConfigMqtt?, ConfigMqtt)> GetConfig()
@@ -456,4 +462,144 @@ public class MqttConnectionTests
         Assert.That(h.Connection.ConnectionVersion, Is.EqualTo(1));
     }
 
+    private const string TrackerFilter = "homeassistant/device_tracker/+/config";
+    private const string SensorFilter = "homeassistant/sensor/+/config";
+
+    [Test]
+    public async Task NextSubscription_WaitsForRetainedMessagesOfThePreviousOne()
+    {
+        var h = new Harness(quiet: TimeSpan.FromMilliseconds(150));
+        var delivered = 0;
+        var deliveredBeforeSensors = -1;
+        h.Configure = client => client.OnSubscribed = filter =>
+        {
+            // Confirmed at once; the retained messages follow, as Mosquitto sends them.
+            if (filter == TrackerFilter)
+                _ = Task.Run(async () =>
+                {
+                    for (var i = 0; i < 10; i++)
+                    {
+                        await Task.Delay(20);
+                        await client.DeliverAsync($"homeassistant/device_tracker/{i}/config", "{}", retain: true);
+                        Interlocked.Increment(ref delivered);
+                    }
+                });
+            if (filter == SensorFilter) deliveredBeforeSensors = Volatile.Read(ref delivered);
+            return Task.CompletedTask;
+        };
+
+        await h.Connection.GetClientAsync().WaitAsync(Timeout);
+
+        Assert.That(deliveredBeforeSensors, Is.EqualTo(10));
+    }
+
+    [Test]
+    public async Task NextSubscription_WaitsForARetainedMessageStillBeingHandled()
+    {
+        var h = new Harness(quiet: TimeSpan.FromMilliseconds(20));
+        var release = new TaskCompletionSource();
+        h.Connection.MessageReceived += _ => release.Task;
+        h.Configure = client => client.OnSubscribed = filter =>
+        {
+            if (filter == TrackerFilter) _ = client.DeliverAsync("homeassistant/device_tracker/slow/config", "{}", retain: true);
+            return Task.CompletedTask;
+        };
+
+        var connect = h.Connection.GetClientAsync();
+        await WaitUntil(() => h.Clients.Count == 1 && h.Client.Subscribed.Contains(TrackerFilter));
+        await Task.Delay(200);
+        Assert.That(h.Client.Subscribed, Does.Not.Contain(SensorFilter));
+
+        release.SetResult();
+        await connect.WaitAsync(Timeout);
+        Assert.That(h.Client.Subscribed, Is.EqualTo(MqttTopics.Subscriptions("homeassistant")));
+    }
+
+    [Test]
+    public async Task LiveMessages_DoNotHoldUpSubscribing()
+    {
+        var h = new Harness(quiet: TimeSpan.FromMilliseconds(20), maxWait: TimeSpan.FromMinutes(1));
+        using var stop = new CancellationTokenSource();
+        h.Configure = client => client.OnSubscribed = filter =>
+        {
+            if (filter == "espresense/devices/+/+")
+                _ = Task.Run(async () =>
+                {
+                    while (!stop.IsCancellationRequested)
+                    {
+                        await client.DeliverAsync("espresense/devices/dev-1/node-1", "{}");
+                        await Task.Delay(1);
+                    }
+                });
+            return Task.CompletedTask;
+        };
+
+        try { await h.Connection.GetClientAsync().WaitAsync(Timeout); }
+        finally { await stop.CancelAsync(); }
+    }
+
+    [Test]
+    public async Task EndlessRetainedMessages_OnlyDelaySubscribingUpToTheLimit()
+    {
+        var h = new Harness(quiet: TimeSpan.FromMilliseconds(20), maxWait: TimeSpan.FromMilliseconds(100));
+        h.Connection.MessageReceived += _ => new TaskCompletionSource().Task;
+        h.Configure = client => client.OnSubscribed = filter =>
+        {
+            if (filter == TrackerFilter) _ = client.DeliverAsync("homeassistant/device_tracker/stuck/config", "{}", retain: true);
+            return Task.CompletedTask;
+        };
+
+        await h.Connection.GetClientAsync().WaitAsync(Timeout);
+
+        Assert.That(h.Client.Subscribed, Is.EqualTo(MqttTopics.Subscriptions("homeassistant")));
+    }
+
+    [Test]
+    public async Task UnconfirmedSubscription_IsTriedAgain()
+    {
+        var h = new Harness(subscribeRetry: TimeSpan.FromMilliseconds(50));
+        var tries = 0;
+        h.Configure = client => client.OnSubscribed = filter =>
+            filter == SensorFilter && ++tries == 1 ? new TaskCompletionSource().Task : Task.CompletedTask;
+
+        await h.Connection.GetClientAsync().WaitAsync(Timeout);
+
+        Assert.That(tries, Is.EqualTo(2));
+        Assert.That(h.Client.ConnectCalls, Is.EqualTo(1), "the connection is kept");
+        Assert.That(h.Client.Published, Has.Some.EqualTo(new FakeMqttClient.Publish("espresense/companion/status", "online", true)));
+        Assert.That(h.Logger.Entries, Has.Some.Matches<(LogLevel Level, string Message)>(e => e.Level == LogLevel.Warning && e.Message.Contains(SensorFilter)));
+    }
+
+    [Test]
+    public async Task LateConfirmation_OfAnEarlierTryCounts()
+    {
+        var h = new Harness(subscribeRetry: TimeSpan.FromMilliseconds(200));
+        var first = new TaskCompletionSource();
+        var tries = 0;
+        h.Configure = client => client.OnSubscribed = filter =>
+        {
+            if (filter != SensorFilter) return Task.CompletedTask;
+            if (++tries == 1) return first.Task;
+            first.TrySetResult();
+            return new TaskCompletionSource().Task;
+        };
+
+        await h.Connection.GetClientAsync().WaitAsync(Timeout);
+
+        Assert.That(tries, Is.EqualTo(2));
+    }
+
+    [Test]
+    public void SubscriptionNeverConfirmed_FailsTheConnect_AndNeverGoesOnline()
+    {
+        var h = new Harness(subscribeRetry: TimeSpan.FromMilliseconds(20));
+        h.Configure = client => client.OnSubscribed = filter =>
+            filter == SensorFilter ? new TaskCompletionSource().Task : Task.CompletedTask;
+
+        Assert.ThrowsAsync<TimeoutException>(() => h.Connection.GetClientAsync().WaitAsync(Timeout));
+
+        Assert.That(h.Client.Subscribed.Count(f => f == SensorFilter), Is.EqualTo(3));
+        Assert.That(h.Client.Published, Is.Empty);
+        Assert.That(h.Client.Disposed, Is.True);
+    }
 }
