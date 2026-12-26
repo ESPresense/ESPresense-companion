@@ -20,6 +20,7 @@
 	import HistoryTrail from './HistoryTrail.svelte';
 	import type { LinkDirection } from './nodeLinks';
 	import type { HistoryView } from './history';
+	import { makeSquareBounds } from './mapBounds';
 
 	let svg: SVGElement | undefined = $state();
 	let transform = $state(zoomIdentity);
@@ -41,14 +42,6 @@
 	}
 
 	let { floorId = $bindable(null), deviceId = $bindable(null), nodeId = $bindable(null), explanation = null, exclusive = false, embedded = false, calibrationSpot = $bindable(null), links = null, history = null, onselected = undefined }: Props = $props();
-
-	function makeSquareBounds(bounds: number[][]): number[][] {
-		const maxDim = Math.max(bounds[1][0], bounds[1][1]);
-		return [
-			[bounds[0][0], bounds[0][1], bounds[0][2]],
-			[maxDim, maxDim, bounds[1][2]]
-		];
-	}
 
 	const handler = zoom<SVGElement, unknown>()
 		.scaleExtent([0.5, 40])
